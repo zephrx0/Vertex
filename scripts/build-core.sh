@@ -30,7 +30,8 @@ test -x "$GOBIN/gomobile"
 test -x "$GOBIN/gobind"
 command -v gomobile
 command -v gobind
-gomobile init
+# gomobile init installs gobind@latest, which can require a newer Go version.
+# The pinned gobind is already installed above; iOS builds do not need init.
 
 echo "== 3/3 gomobile bind =="
 mkdir -p "$OUT_DIR"
