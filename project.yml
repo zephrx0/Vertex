@@ -22,6 +22,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.yourid.VlessApp
         CODE_SIGN_ENTITLEMENTS: VlessApp/VlessApp.entitlements
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        OTHER_LDFLAGS: "$(inherited) -lresolv"
     dependencies:
       - target: VlessPacketTunnel
         embed: true
@@ -44,6 +45,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.yourid.VlessApp.VlessPacketTunnel
         CODE_SIGN_ENTITLEMENTS: VlessPacketTunnel/VlessPacketTunnel.entitlements
         SKIP_INSTALL: true
+        OTHER_LDFLAGS: "$(inherited) -lresolv"
     dependencies:
       - sdk: NetworkExtension.framework
       - framework: XrayFramework/VlessCore.xcframework
