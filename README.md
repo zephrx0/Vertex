@@ -13,12 +13,11 @@
 ## Сборка через GitHub Actions
 
 Workflow `.github/workflows/build.yml` запускает сборку после push в `main` или
-вручную через Actions → Build IPA (unsigned) → Run workflow. Готовый файл
-`vless-ios12-unsigned.ipa` появится в Artifacts завершённого запуска.
+вручную через Actions → Build jailbreak IPA → Run workflow. Он fake-sign app,
+Packet Tunnel и встроенные библиотеки через `ldid`, включая entitlement
+`application-identifier`. Файл `vless-ios12-fakesigned.ipa` появится в Artifacts.
 
-Сборка не подписана сертификатом Apple. Для установки используй jailbreak-
-совместимый способ установки IPA. Packet Tunnel также требует, чтобы iOS
-разрешила entitlement `packet-tunnel-provider`; это зависит от способа подписи
-и конфигурации jailbreak.
+Это jailbreak-подпись, не сертификат Apple. Для установки нужны jailbreak и
+AppSync Unified. IPA включает entitlement `packet-tunnel-provider` для VPN.
 
 Для ручной сборки см. [BUILD.md](BUILD.md).

@@ -1,4 +1,4 @@
-name: Build IPA (unsigned)
+name: Build jailbreak IPA
 
 on:
   push:
@@ -16,8 +16,8 @@ jobs:
         with:
           go-version: '1.26.x'
 
-      - name: Install xcodegen
-        run: brew install xcodegen
+      - name: Install build tools
+        run: brew install xcodegen ldid
 
       - name: Build core (Xray + tun2socks -> xcframework)
         run: ./scripts/build-core.sh
@@ -28,7 +28,7 @@ jobs:
           sed -i '' 's/REPLACE_WITH_YOUR_TEAM_ID//g' project.yml
           xcodegen
 
-      - name: Build app (unsigned)
+      - name: Build app
         run: |
           xcodebuild \
             -project VlessApp.xcodeproj \
@@ -39,15 +39,36 @@ jobs:
             SYMROOT="$PWD/build/sym" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 
-      - name: Pack unsigned IPA
+      - name: Fake-sign app and extension for jailbroken iOS
+        run: |
+          set -euo pipefail
+          APP_PATH="$PWD/build/sym/Release-iphoneos/VlessApp.app"
+          FRAMEWORKS_PATH="$APP_PATH/Frameworks"
+          APP_EXECUTABLE="$APP_PATH/VlessApp"
+          TUNNEL_PATH="$APP_PATH/PlugIns/VlessPacketTunnel.appex"
+          APP_ID="VLESSLITE1.com.zephrx0.vlesslite"
+          TUNNEL_ID="VLESSLITE1.com.zephrx0.vlesslite.packet-tunnel"
+
+          ldid -S "$FRAMEWORKS_PATH/VlessCore.framework/VlessCore"
+          find "$FRAMEWORKS_PATH" -type f -name '*.dylib' -exec ldid -S {} \;
+          ldid -S"$PWD/VlessPacketTunnel/VlessPacketTunnel.entitlements" \
+            "$TUNNEL_PATH/VlessPacketTunnel"
+          ldid -S"$PWD/VlessApp/VlessApp.entitlements" "$APP_EXECUTABLE"
+
+          SIGNED_APP_ID="$(ldid -e "$APP_EXECUTABLE" | plutil -extract application-identifier raw -o - -)"
+          SIGNED_TUNNEL_ID="$(ldid -e "$TUNNEL_PATH/VlessPacketTunnel" | plutil -extract application-identifier raw -o - -)"
+          test "$SIGNED_APP_ID" = "$APP_ID"
+          test "$SIGNED_TUNNEL_ID" = "$TUNNEL_ID"
+
+      - name: Pack jailbreak IPA
         run: |
           mkdir -p build/Payload
           cp -R "build/sym/Release-iphoneos/VlessApp.app" build/Payload/
           cd build
-          zip -qry vless-ios12-unsigned.ipa Payload
+          zip -qry vless-ios12-fakesigned.ipa Payload
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vless-ios12-unsigned-ipa
-          path: build/vless-ios12-unsigned.ipa
+          name: vless-ios12-fakesigned-ipa
+          path: build/vless-ios12-fakesigned.ipa

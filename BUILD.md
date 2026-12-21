@@ -3,8 +3,8 @@
 ## 0. Что нужно
 - macOS с Xcode (для установки на iOS 12-устройство удобен старый Xcode 10.3
   на Mojave; собираться проект может и свежим Xcode)
-- Apple Developer-аккаунт (**платный** — NetworkExtension без него не подписать)
-- Go 1.20.x (`brew install go@1.20`), XcodeGen (`brew install xcodegen`)
+- Go 1.26, XcodeGen и ldid (`brew install xcodegen ldid`)
+- Для установки на iOS 12: jailbreak и AppSync Unified
 
 ## 1. Собрать ядро (5–15 минут)
 ```bash
@@ -24,11 +24,10 @@ xcodegen
 open VlessApp.xcodeproj
 ```
 
-## 3. Один раз настроить в Xcode
-1. В `project.yml` замените `REPLACE_WITH_YOUR_TEAM_ID` на свой Team ID и
-   перегенерируйте проект (`xcodegen`), либо выберите Team в обоих таргетах
-   (VlessApp и VlessPacketTunnel) → Signing & Capabilities.
-2. Capabilities уже прописаны в entitlements: App Group `group.vless.shared`
+## 3. Entitlements
+App Group `group.vless.shared`, `application-identifier` и
+`packet-tunnel-provider` уже прописаны в entitlements. GitHub workflow fake-signs
+приложение и extension через ldid; платный Apple Developer account не нужен.
    и packet-tunnel-provider. Если Xcode ругнётся — добавьте через
    «+ Capability» в обоих таргетах; App Group должен называться ровно
    `group.vless.shared`.
