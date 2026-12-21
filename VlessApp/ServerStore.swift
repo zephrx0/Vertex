@@ -63,6 +63,14 @@ final class ServerStore {
         defaults?.set(trimmed, forKey: "device.hwid")
     }
 
+    var lastTunnelIssue: String? {
+        defaults?.string(forKey: "tun.last.issue")
+    }
+
+    func clearTunnelIssue() {
+        defaults?.removeObject(forKey: "tun.last.issue")
+    }
+
     var sendsHWID: Bool {
         get { defaults?.object(forKey: "device.sendHWID") as? Bool ?? true }
         set { defaults?.set(newValue, forKey: "device.sendHWID") }

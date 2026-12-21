@@ -1,9 +1,10 @@
 import UIKit
 import NetworkExtension
+import Network
 
-let colorBg = UIColor(red: 13/255, green: 16/255, blue: 32/255, alpha: 1)      // #0D1020
-let colorAccent = UIColor(red: 255/255, green: 158/255, blue: 44/255, alpha: 1) // #FF9E2C
-let colorText = UIColor(white: 0.92, alpha: 1)
+let colorBg = UIColor.groupTableViewBackground
+let colorAccent = UIColor(red: 0, green: 122/255, blue: 1, alpha: 1)
+let colorText = UIColor.darkText
 
 /// Главный экран: статус, кнопка подключения, список серверов,
 /// добавление по QR / ссылке / подписке / вручную.
@@ -12,11 +13,17 @@ class MainViewController: UIViewController {
     private let statusLabel = UILabel()
     private let trafficLabel = UILabel()
     private let connectButton = UIButton(type: .system)
-    private let tableView = UITableView(frame: .zero, style: .plain)
+    private let pingButton = UIButton(type: .system)
+    private let pingLabel = UILabel()
+    private let tableView = UITableView(frame: .zero, style: .grouped)
     private let emptyLabel = UILabel()
 
     private var servers: [VlessProfile] = []
     private var refreshTimer: Timer?
+    private var pingConnection: NWConnection?
+    private var pingTimeout: DispatchWorkItem?
+    private var pingIdentifier = 0
+    private var pingStartedAt: TimeInterval = 0
 
     // MARK: - Жизненный цикл
 
@@ -37,6 +44,9 @@ class MainViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(externalImport(_:)),
             name: Notification.Name("importLink"), object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(applicationDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification, object: nil)
 
         VPNManager.shared.prepare { _ in }
         updateUI()
@@ -54,6 +64,7 @@ class MainViewController: UIViewController {
         super.viewDidDisappear(animated)
         refreshTimer?.invalidate()
         refreshTimer = nil
+        cancelPing()
     }
 
     @objc private func vpnStatusChanged() {
@@ -72,56 +83,82 @@ class MainViewController: UIViewController {
         }
     }
 
+    @objc private func applicationDidBecomeActive() {
+        reloadServers()
+    }
+
     // MARK: - Интерфейс
 
     private func setupHeader() {
+        view.backgroundColor = colorBg
         let compactScreen = UIScreen.main.bounds.height <= 568
-        let buttonHeight: CGFloat = compactScreen ? 48 : 54
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
         statusLabel.textColor = colorText
-        statusLabel.font = UIFont.systemFont(ofSize: 15, weight: .medium)
+        statusLabel.font = UIFont.systemFont(ofSize: compactScreen ? 14 : 16, weight: .medium)
 
         trafficLabel.textAlignment = .center
-        trafficLabel.textColor = UIColor(white: 0.65, alpha: 1)
+        trafficLabel.textColor = UIColor.gray
         trafficLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
 
-        connectButton.setTitle("ВКЛ", for: .normal)
-        connectButton.setTitleColor(colorBg, for: .normal)
-        connectButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 15)
+        connectButton.setTitle("Подключить", for: .normal)
+        connectButton.setTitleColor(.white, for: .normal)
+        connectButton.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .semibold)
         connectButton.backgroundColor = colorAccent
-        connectButton.layer.cornerRadius = buttonHeight / 2
+        connectButton.layer.cornerRadius = 8
         connectButton.translatesAutoresizingMaskIntoConstraints = false
         connectButton.addTarget(self, action: #selector(toggleVPN), for: .touchUpInside)
 
+        pingButton.setTitle("Проверить пинг", for: .normal)
+        pingButton.titleLabel?.font = UIFont.systemFont(ofSize: 14)
+        pingButton.addTarget(self, action: #selector(pingSelectedServer), for: .touchUpInside)
+        pingButton.translatesAutoresizingMaskIntoConstraints = false
+        pingLabel.text = "Пинг: —"
+        pingLabel.textColor = UIColor.gray
+        pingLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        pingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let pingRow = UIStackView(arrangedSubviews: [pingButton, pingLabel])
+        pingRow.axis = .horizontal
+        pingRow.alignment = .center
+        pingRow.spacing = 8
+        pingRow.translatesAutoresizingMaskIntoConstraints = false
+
         let header = UIView()
         header.translatesAutoresizingMaskIntoConstraints = false
-        header.backgroundColor = .clear
+        header.backgroundColor = colorBg
         header.addSubview(connectButton)
         header.addSubview(statusLabel)
         header.addSubview(trafficLabel)
+        header.addSubview(pingRow)
 
         view.addSubview(header)
         view.addSubview(tableView)
-        tableView.backgroundColor = .clear
+        tableView.backgroundColor = colorBg
+        tableView.separatorColor = UIColor(white: 0.8, alpha: 1)
+        tableView.contentInsetAdjustmentBehavior = .never
         tableView.translatesAutoresizingMaskIntoConstraints = false
 
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: compactScreen ? 142 : 160),
+            header.heightAnchor.constraint(equalToConstant: compactScreen ? 168 : 180),
 
-            connectButton.topAnchor.constraint(equalTo: header.topAnchor, constant: 8),
+            statusLabel.topAnchor.constraint(equalTo: header.topAnchor, constant: 10),
+            statusLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 14),
+            statusLabel.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14),
+
+            connectButton.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 7),
             connectButton.centerXAnchor.constraint(equalTo: header.centerXAnchor),
-            connectButton.widthAnchor.constraint(equalToConstant: compactScreen ? 88 : 100),
-            connectButton.heightAnchor.constraint(equalToConstant: buttonHeight),
+            connectButton.widthAnchor.constraint(equalToConstant: 160),
+            connectButton.heightAnchor.constraint(equalToConstant: 44),
 
-            statusLabel.topAnchor.constraint(equalTo: connectButton.bottomAnchor, constant: 8),
-            statusLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
-            statusLabel.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16),
+            pingRow.topAnchor.constraint(equalTo: connectButton.bottomAnchor, constant: 3),
+            pingRow.centerXAnchor.constraint(equalTo: header.centerXAnchor),
+            pingRow.heightAnchor.constraint(equalToConstant: 28),
 
-            trafficLabel.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 2),
+            trafficLabel.topAnchor.constraint(equalTo: pingRow.bottomAnchor, constant: 0),
             trafficLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
             trafficLabel.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16),
 
@@ -135,12 +172,12 @@ class MainViewController: UIViewController {
     private func setupTable() {
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.separatorColor = UIColor(white: 1, alpha: 0.08)
 
-        emptyLabel.text = "Нет серверов\nДобавьте по QR, ссылке или подписке"
+        emptyLabel.text = "Нет серверов\nДобавьте ссылку, QR-код или подписку"
         emptyLabel.numberOfLines = 0
         emptyLabel.textAlignment = .center
-        emptyLabel.textColor = UIColor(white: 0.45, alpha: 1)
+        emptyLabel.textColor = UIColor.gray
+        emptyLabel.font = UIFont.systemFont(ofSize: 15)
         emptyLabel.frame = CGRect(x: 0, y: 40, width: UIScreen.main.bounds.width, height: 80)
         tableView.tableFooterView = emptyLabel
 
@@ -171,18 +208,23 @@ class MainViewController: UIViewController {
         case .connected:
             let serverName = ServerStore.shared.selected?.name ?? ""
             statusLabel.text = "Подключено · \(serverName)"
-            connectButton.setTitle("СТОП", for: .normal)
-            connectButton.backgroundColor = UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 1)
+            connectButton.setTitle("Отключить", for: .normal)
+            connectButton.backgroundColor = UIColor(red: 1, green: 59/255, blue: 48/255, alpha: 1)
         case .connecting:
             statusLabel.text = "Подключение…"
-            connectButton.setTitle("…", for: .normal)
-            connectButton.backgroundColor = UIColor(white: 0.35, alpha: 1)
+            connectButton.setTitle("Подключение…", for: .normal)
+            connectButton.backgroundColor = UIColor.gray
         case .off:
-            statusLabel.text = servers.isEmpty ? "Добавьте сервер или подписку" : "Отключено"
-            connectButton.setTitle("ВКЛ", for: .normal)
-            connectButton.backgroundColor = servers.isEmpty ? UIColor(white: 0.3, alpha: 1) : colorAccent
+            if let issue = ServerStore.shared.lastTunnelIssue {
+                statusLabel.text = issue
+            } else {
+                statusLabel.text = servers.isEmpty ? "Добавьте сервер или подписку" : "Отключено"
+            }
+            connectButton.setTitle("Подключить", for: .normal)
+            connectButton.backgroundColor = servers.isEmpty ? UIColor.gray : colorAccent
         }
         connectButton.isEnabled = state != .off || !servers.isEmpty
+        pingButton.isEnabled = ServerStore.shared.selected != nil
         tableView.reloadData()
     }
 
@@ -219,6 +261,63 @@ class MainViewController: UIViewController {
                 self?.updateUI()
             }
         }
+    }
+
+    @objc private func pingSelectedServer() {
+        guard let profile = ServerStore.shared.selected,
+              let rawPort = UInt16(exactly: profile.port),
+              let port = NWEndpoint.Port(rawValue: rawPort) else { return }
+        cancelPing()
+        pingIdentifier += 1
+        let identifier = pingIdentifier
+        pingStartedAt = ProcessInfo.processInfo.systemUptime
+        pingLabel.text = "Пинг: …"
+        pingButton.isEnabled = false
+
+        let connection = NWConnection(host: NWEndpoint.Host(profile.address), port: port, using: .tcp)
+        pingConnection = connection
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready:
+                guard let self = self else { return }
+                let milliseconds = Int(((ProcessInfo.processInfo.systemUptime - self.pingStartedAt) * 1000).rounded())
+                DispatchQueue.main.async { self.finishPing(identifier: identifier, result: "\(milliseconds) мс") }
+            case .failed:
+                DispatchQueue.main.async { [weak self] in
+                    self?.finishPing(identifier: identifier, result: "Нет ответа")
+                }
+            default:
+                break
+            }
+        }
+        connection.start(queue: DispatchQueue.global(qos: .utility))
+
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.finishPing(identifier: identifier, result: "Тайм-аут")
+        }
+        pingTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
+    }
+
+    private func finishPing(identifier: Int, result: String) {
+        guard identifier == pingIdentifier else { return }
+        pingIdentifier += 1
+        pingTimeout?.cancel()
+        pingTimeout = nil
+        pingConnection?.stateUpdateHandler = nil
+        pingConnection?.cancel()
+        pingConnection = nil
+        pingLabel.text = "Пинг: \(result)"
+        pingButton.isEnabled = ServerStore.shared.selected != nil
+    }
+
+    private func cancelPing() {
+        pingIdentifier += 1
+        pingTimeout?.cancel()
+        pingTimeout = nil
+        pingConnection?.stateUpdateHandler = nil
+        pingConnection?.cancel()
+        pingConnection = nil
     }
 
     @objc private func openScanner() {
@@ -327,7 +426,7 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
             ?? UITableViewCell(style: .subtitle, reuseIdentifier: "server")
         let profile = servers[indexPath.row]
 
-        cell.backgroundColor = .clear
+        cell.backgroundColor = .white
         cell.textLabel?.text = profile.name
         cell.textLabel?.textColor = colorText
         cell.textLabel?.font = UIFont.systemFont(ofSize: 15, weight: .medium)
@@ -362,6 +461,7 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
             }
         }
         updateUI()
+        pingSelectedServer()
     }
 
     func tableView(_ tableView: UITableView,

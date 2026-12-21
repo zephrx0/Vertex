@@ -30,7 +30,7 @@ final class DeviceSettingsViewController: UIViewController {
         titleLabel.font = UIFont.systemFont(ofSize: 17, weight: .medium)
 
         hwidField.borderStyle = .roundedRect
-        hwidField.textColor = UIColor(white: 0.75, alpha: 1)
+        hwidField.textColor = colorText
         hwidField.font = UIFont(name: "Menlo", size: 12) ?? UIFont.systemFont(ofSize: 12)
         hwidField.autocapitalizationType = .allCharacters
         hwidField.autocorrectionType = .no
@@ -38,7 +38,7 @@ final class DeviceSettingsViewController: UIViewController {
         hwidField.clearButtonMode = .whileEditing
         hwidField.adjustsFontSizeToFitWidth = true
         hwidField.minimumFontSize = 10
-        hwidField.backgroundColor = UIColor(white: 1, alpha: 0.07)
+        hwidField.backgroundColor = .white
 
         let copyButton = UIButton(type: .system)
         copyButton.setTitle("Скопировать HWID", for: .normal)
@@ -60,7 +60,7 @@ final class DeviceSettingsViewController: UIViewController {
 
         let hint = UILabel()
         hint.text = "Некоторые подписки используют HWID для привязки устройства. Идентификатор хранится на этом устройстве."
-        hint.textColor = UIColor(white: 0.5, alpha: 1)
+        hint.textColor = .gray
         hint.font = UIFont.systemFont(ofSize: 12)
         hint.numberOfLines = 0
 

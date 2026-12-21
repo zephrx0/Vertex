@@ -9,6 +9,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private var xrayStarted = false
     private var tunStarted = false
+    private var isStopping = false
 
     private var bytesIn: Int64 = 0
     private var bytesOut: Int64 = 0
@@ -20,6 +21,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
+        isStopping = false
+        xrayStarted = false
+        tunStarted = false
+        UserDefaults(suiteName: ServerStore.groupName)?.removeObject(forKey: "tun.last.issue")
         guard let profile = ServerStore.shared.selected else {
             completionHandler(NSError(domain: "Vless", code: 1,
                                       userInfo: [NSLocalizedDescriptionKey: "Профиль не выбран — добавьте сервер в приложении"]))
@@ -33,13 +38,24 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         let ipv4 = NEIPv4Settings(addresses: ["198.18.0.2"], subnetMasks: ["255.255.255.0"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
         settings.ipv4Settings = ipv4
+        let ipv6 = NEIPv6Settings(addresses: ["fd00:198:18::2"],
+                                  networkPrefixLengths: [NSNumber(value: 64)])
+        ipv6.includedRoutes = [NEIPv6Route.default()]
+        settings.ipv6Settings = ipv6
         // DNS внутри туннеля: запросы уйдут через lwIP -> SOCKS5 -> Xray (VLESS UDP).
-        settings.dnsSettings = NEDNSSettings(servers: ["198.18.0.53"])
-        settings.mtu = NSNumber(value: 1400)
+        let dnsSettings = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8",
+                                                  "2606:4700:4700::1111", "2001:4860:4860::8888"])
+        dnsSettings.matchDomains = [""]
+        settings.dnsSettings = dnsSettings
+        settings.mtu = NSNumber(value: 1280)
 
         setTunnelNetworkSettings(settings) { [weak self] error in
             guard let strongSelf = self else { return }
-            if let error = error { completionHandler(error); return }
+            if let error = error {
+                strongSelf.recordTunnelIssue(error.localizedDescription)
+                completionHandler(error)
+                return
+            }
 
             // 1. Ядро Xray: локальный SOCKS5 на 127.0.0.1:10808 с VLESS-outbound.
             do {
@@ -48,6 +64,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 if let startError = startError { throw startError }
                 strongSelf.xrayStarted = true
             } catch {
+                strongSelf.recordTunnelIssue(error.localizedDescription)
                 completionHandler(error); return
             }
 
@@ -64,6 +81,12 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 if let startError = startError { throw startError }
                 strongSelf.tunStarted = true
             } catch {
+                if strongSelf.xrayStarted {
+                    var stopError: NSError?
+                    VlesscoreXrayStop(&stopError)
+                    strongSelf.xrayStarted = false
+                }
+                strongSelf.recordTunnelIssue(error.localizedDescription)
                 completionHandler(error); return
             }
 
@@ -75,8 +98,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     /// Непрерывное чтение пакетов из TUN и подача их в стек.
     private func startPump() {
+        guard !isStopping else { return }
         packetFlow.readPackets { [weak self] packets, _ in
-            guard let strongSelf = self else { return }
+            guard let strongSelf = self, !strongSelf.isStopping else { return }
             if strongSelf.tunStarted && !packets.isEmpty {
                 var total = 0
                 for packet in packets {
@@ -93,6 +117,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func stopTunnel(with reason: NEProviderStopReason,
                              completionHandler: @escaping () -> Void) {
+        isStopping = true
         statsTimer?.cancel()
         statsTimer = nil
 
@@ -108,7 +133,16 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         xrayStarted = false
 
         writeStats()
+        if reason == .userInitiated {
+            UserDefaults(suiteName: ServerStore.groupName)?.removeObject(forKey: "tun.last.issue")
+        } else {
+            recordTunnelIssue("VPN остановлен системой (код \(reason.rawValue))")
+        }
         completionHandler()
+    }
+
+    private func recordTunnelIssue(_ message: String) {
+        UserDefaults(suiteName: ServerStore.groupName)?.set(message, forKey: "tun.last.issue")
     }
 
     // MARK: - Трафик
@@ -220,9 +254,10 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
     func writePacket(_ pkt: Data?) throws {
         guard let data = pkt, !data.isEmpty else { return }
         onBytesHandler(Int64(data.count))
+        let addressFamily = (data[0] >> 4) == 6 ? AF_INET6 : AF_INET
         writeQueue.async { [weak self] in
             guard let strongSelf = self else { return }
-            strongSelf.flow.writePackets([data], withProtocols: [NSNumber(value: AF_INET)])
+            strongSelf.flow.writePackets([data], withProtocols: [NSNumber(value: addressFamily)])
         }
     }
 }

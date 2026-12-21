@@ -34,7 +34,7 @@ class AddServerViewController: UIViewController {
         let label = UILabel()
         label.text = placeholder
         label.font = UIFont.systemFont(ofSize: 12)
-        label.textColor = UIColor(white: 0.55, alpha: 1)
+        label.textColor = .gray
 
         let field = UITextField()
         field.borderStyle = .roundedRect
@@ -42,7 +42,7 @@ class AddServerViewController: UIViewController {
         field.autocapitalizationType = .none
         field.keyboardType = keyboardType
         field.font = UIFont.systemFont(ofSize: 14)
-        field.backgroundColor = UIColor(white: 1, alpha: 0.07)
+        field.backgroundColor = .white
         field.textColor = colorText
         field.translatesAutoresizingMaskIntoConstraints = false
 
@@ -79,9 +79,10 @@ class AddServerViewController: UIViewController {
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            stackView.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: 16),
-            stackView.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor, constant: 20),
-            stackView.widthAnchor.constraint(equalTo: scrollView.widthAnchor, constant: -40)
+            stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
+            stackView.leadingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 20),
+            stackView.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -20),
+            stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -16)
         ])
 
         nameField = labeledField("Название")
@@ -96,7 +97,7 @@ class AddServerViewController: UIViewController {
         let secLabel = UILabel()
         secLabel.text = "Безопасность"
         secLabel.font = UIFont.systemFont(ofSize: 12)
-        secLabel.textColor = UIColor(white: 0.55, alpha: 1)
+        secLabel.textColor = .gray
         securityControl = UISegmentedControl(items: ["none", "tls", "reality"])
         securityControl.selectedSegmentIndex = 1
         securityControl.tintColor = colorAccent
@@ -113,7 +114,7 @@ class AddServerViewController: UIViewController {
         rowTitle.textColor = colorText
         rowTitle.translatesAutoresizingMaskIntoConstraints = false
         insecureSwitch = UISwitch()
-        insecureSwitch.tintColor = colorAccent
+        insecureSwitch.onTintColor = colorAccent
         insecureSwitch.translatesAutoresizingMaskIntoConstraints = false
         row.addSubview(rowTitle)
         row.addSubview(insecureSwitch)

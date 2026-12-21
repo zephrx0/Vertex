@@ -45,10 +45,12 @@ final class VPNManager {
                     proto.providerBundleIdentifier = VPNManager.extBundleID
                     proto.serverAddress = ServerStore.shared.selected?.address ?? "VLESS"
                     proto.providerConfiguration = ["version": NSNumber(value: 1)]
+                    proto.disconnectOnSleep = false
                     manager.protocolConfiguration = proto
                     manager.localizedDescription = "VLESS"
                 } else if let proto = manager.protocolConfiguration as? NETunnelProviderProtocol {
                     proto.serverAddress = ServerStore.shared.selected?.address ?? proto.serverAddress ?? "VLESS"
+                    proto.disconnectOnSleep = false
                     manager.protocolConfiguration = proto
                 }
                 manager.isEnabled = true
@@ -71,6 +73,7 @@ final class VPNManager {
     }
 
     func connect(completion: @escaping (Error?) -> Void) {
+        ServerStore.shared.clearTunnelIssue()
         prepare { [weak self] error in
             if let error = error { completion(error); return }
             guard let strongSelf = self, let session = strongSelf.session else {

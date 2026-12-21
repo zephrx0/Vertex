@@ -8,7 +8,7 @@ class SubscriptionViewController: UIViewController {
     private var didAutoFetch = false
 
     private let urlField = UITextField()
-    private let spinner = UIActivityIndicatorView(style: .whiteLarge)
+    private let spinner = UIActivityIndicatorView(style: .gray)
     private let hintLabel = UILabel()
 
     init(subscriptionURL: String? = nil, fetchOnAppear: Bool = false) {
@@ -50,16 +50,16 @@ class SubscriptionViewController: UIViewController {
         urlField.keyboardType = .URL
         urlField.autocorrectionType = .no
         urlField.autocapitalizationType = .none
-        urlField.font = UIFont.systemFont(ofSize: 13)
-        urlField.backgroundColor = UIColor(white: 1, alpha: 0.07)
+        urlField.font = UIFont.systemFont(ofSize: 15)
+        urlField.backgroundColor = .white
         urlField.textColor = colorText
 
         let button = UIButton(type: .system)
         button.setTitle("Загрузить и добавить", for: .normal)
-        button.setTitleColor(colorBg, for: .normal)
-        button.titleLabel?.font = UIFont.boldSystemFont(ofSize: 15)
+        button.setTitleColor(.white, for: .normal)
+        button.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .semibold)
         button.backgroundColor = colorAccent
-        button.layer.cornerRadius = 20
+        button.layer.cornerRadius = 8
         button.heightAnchor.constraint(equalToConstant: 44).isActive = true
         button.addTarget(self, action: #selector(fetchSubscription), for: .touchUpInside)
 
@@ -67,8 +67,8 @@ class SubscriptionViewController: UIViewController {
 
         hintLabel.numberOfLines = 0
         hintLabel.font = UIFont.systemFont(ofSize: 12)
-        hintLabel.textColor = UIColor(white: 0.5, alpha: 1)
-        hintLabel.text = "Подписка — обычный URL со списком ссылок vless://\nв текстовом виде или в base64."
+        hintLabel.textColor = .gray
+        hintLabel.text = "Поддерживаются ссылки VLESS, подписки в формате Clash/Mihomo YAML или JSON, а также base64."
 
         stack.addArrangedSubview(urlField)
         stack.addArrangedSubview(button)
