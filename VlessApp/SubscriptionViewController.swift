@@ -118,7 +118,9 @@ class SubscriptionViewController: UIViewController {
                 }
                 let profiles = VlessProfile.parseSubscription(body.replacingOccurrences(of: "\u{feff}", with: ""))
                 guard !profiles.isEmpty else {
-                    let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? "неизвестный формат"
+                    let contentType = (response as? HTTPURLResponse)?.allHeaderFields.first(where: {
+                        String(describing: $0.key).caseInsensitiveCompare("Content-Type") == .orderedSame
+                    }).map { String(describing: $0.value) } ?? "неизвестный формат"
                     strongSelf.alert("Подписка ответила в формате \(contentType), но профили VLESS не найдены")
                     return
                 }
