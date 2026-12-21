@@ -8,6 +8,10 @@
 VPN работает через системное расширение Packet Tunnel. Поддерживается iPhone 5s
 с iOS 12.5.x.
 
+<p align="center">
+  <img src="docs/images/vertex-main-screen.jpg" width="320" alt="Главный экран Vertex 2.0">
+</p>
+
 ## Возможности
 
 - Импорт VLESS-профилей по ссылке или QR-коду.
@@ -23,10 +27,8 @@ VPN работает через системное расширение Packet T
 Сборка предназначена для устройства с jailbreak и AppSync Unified. Это IPA с
 fake-sign, не сборка для App Store и не подпись Apple Developer.
 
-1. Откройте [Actions](https://github.com/zephrx0/Vertex/actions) и выберите
-   успешный запуск **Build jailbreak IPA**.
-2. Скачайте artifact **`vertex-2.0-ipa`**.
-3. Установите **`vertex_v2.0.ipa`** на совместимое устройство.
+Скачайте [vertex_v2.0.ipa из последнего релиза](https://github.com/zephrx0/Vertex/releases/latest/download/vertex_v2.0.ipa)
+и установите его на совместимое устройство.
 
 В приложении добавьте VLESS-профиль или подписку, выберите сервер и нажмите
 «Подключить». При первом запуске подтвердите добавление VPN-конфигурации.
