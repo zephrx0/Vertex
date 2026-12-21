@@ -75,6 +75,8 @@ class MainViewController: UIViewController {
     // MARK: - Интерфейс
 
     private func setupHeader() {
+        let compactScreen = UIScreen.main.bounds.height <= 568
+        let buttonHeight: CGFloat = compactScreen ? 48 : 54
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
         statusLabel.textColor = colorText
@@ -84,11 +86,11 @@ class MainViewController: UIViewController {
         trafficLabel.textColor = UIColor(white: 0.65, alpha: 1)
         trafficLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
 
-        connectButton.setTitle("Connect", for: .normal)
+        connectButton.setTitle("ВКЛ", for: .normal)
         connectButton.setTitleColor(colorBg, for: .normal)
-        connectButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 17)
+        connectButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 15)
         connectButton.backgroundColor = colorAccent
-        connectButton.layer.cornerRadius = 34
+        connectButton.layer.cornerRadius = buttonHeight / 2
         connectButton.translatesAutoresizingMaskIntoConstraints = false
         connectButton.addTarget(self, action: #selector(toggleVPN), for: .touchUpInside)
 
@@ -108,12 +110,12 @@ class MainViewController: UIViewController {
             header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: 170),
+            header.heightAnchor.constraint(equalToConstant: compactScreen ? 142 : 160),
 
-            connectButton.topAnchor.constraint(equalTo: header.topAnchor, constant: 10),
+            connectButton.topAnchor.constraint(equalTo: header.topAnchor, constant: 8),
             connectButton.centerXAnchor.constraint(equalTo: header.centerXAnchor),
-            connectButton.widthAnchor.constraint(equalToConstant: 68),
-            connectButton.heightAnchor.constraint(equalToConstant: 68),
+            connectButton.widthAnchor.constraint(equalToConstant: compactScreen ? 88 : 100),
+            connectButton.heightAnchor.constraint(equalToConstant: buttonHeight),
 
             statusLabel.topAnchor.constraint(equalTo: connectButton.bottomAnchor, constant: 8),
             statusLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
@@ -150,10 +152,8 @@ class MainViewController: UIViewController {
         let settings = UIBarButtonItem(title: "HWID", style: .plain,
                                        target: self, action: #selector(openDeviceSettings))
         navigationItem.leftBarButtonItem = settings
-        let qr = UIBarButtonItem(title: "QR", style: .plain, target: self, action: #selector(openScanner))
-        let sub = UIBarButtonItem(title: "Подписка", style: .plain, target: self, action: #selector(openSubscription))
         let add = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(addServerTapped))
-        navigationItem.rightBarButtonItems = [add, sub, qr]
+        navigationItem.rightBarButtonItem = add
     }
 
     // MARK: - Данные
@@ -171,17 +171,18 @@ class MainViewController: UIViewController {
         case .connected:
             let serverName = ServerStore.shared.selected?.name ?? ""
             statusLabel.text = "Подключено · \(serverName)"
-            connectButton.setTitle("Stop", for: .normal)
+            connectButton.setTitle("СТОП", for: .normal)
             connectButton.backgroundColor = UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 1)
         case .connecting:
             statusLabel.text = "Подключение…"
-            connectButton.setTitle("Stop", for: .normal)
+            connectButton.setTitle("…", for: .normal)
             connectButton.backgroundColor = UIColor(white: 0.35, alpha: 1)
         case .off:
-            statusLabel.text = "Отключено"
-            connectButton.setTitle("Connect", for: .normal)
-            connectButton.backgroundColor = colorAccent
+            statusLabel.text = servers.isEmpty ? "Добавьте сервер или подписку" : "Отключено"
+            connectButton.setTitle("ВКЛ", for: .normal)
+            connectButton.backgroundColor = servers.isEmpty ? UIColor(white: 0.3, alpha: 1) : colorAccent
         }
+        connectButton.isEnabled = state != .off || !servers.isEmpty
         tableView.reloadData()
     }
 
@@ -238,6 +239,12 @@ class MainViewController: UIViewController {
 
     @objc private func addServerTapped() {
         let sheet = UIAlertController(title: "Добавить сервер", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Сканировать QR-код", style: .default) { [weak self] _ in
+            self?.openScanner()
+        })
+        sheet.addAction(UIAlertAction(title: "Добавить подписку", style: .default) { [weak self] _ in
+            self?.openSubscription()
+        })
         sheet.addAction(UIAlertAction(title: "Вставить ссылку из буфера", style: .default) { [weak self] _ in
             if let text = UIPasteboard.general.string {
                 self?.importLink(text)

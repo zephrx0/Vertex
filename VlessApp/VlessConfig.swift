@@ -7,6 +7,7 @@ struct VlessProfile: Codable {
     var port: Int
     var encryption: String        // обычно "none"
     var network: String           // tcp / ws / grpc ...
+    var flow: String? = nil
     var security: String          // none / tls / reality
     var sni: String?
     var fingerprint: String?
@@ -38,6 +39,7 @@ enum VlessParser {
         )
         profile.sni = url.queryParameters["sni"] ?? url.queryParameters["peer"]
         profile.fingerprint = url.queryParameters["fp"]
+        profile.flow = url.queryParameters["flow"]
         profile.publicKey = url.queryParameters["pbk"]
         profile.shortId = url.queryParameters["sid"]
         profile.path = url.queryParameters["path"] ?? url.queryParameters["serviceName"]
@@ -57,6 +59,7 @@ extension VlessProfile {
         components.port = port
 
         var items: [(String, String)] = [("type", network), ("security", security)]
+        if let flow = flow { items.append(("flow", flow)) }
         if let sni = sni { items.append(("sni", sni)) }
         if let fp = fingerprint { items.append(("fp", fp)) }
         if security == "reality" {
@@ -71,28 +74,259 @@ extension VlessProfile {
         return components.string ?? ""
     }
 
-    /// Разбор тела подписки: список ссылок построчно либо base64.
+    /// Accepts URI lists, base64 subscriptions, Clash/Mihomo YAML, and common Xray/Sing-box JSON.
     static func parseSubscription(_ body: String) -> [VlessProfile] {
-        var text = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.contains("vless://") {
-            var base64 = text
-                .replacingOccurrences(of: "-", with: "+")
-                .replacingOccurrences(of: "_", with: "/")
-            while base64.count % 4 != 0 { base64 += "=" }
-            if let data = Data(base64Encoded: base64),
-               let decoded = String(data: data, encoding: .utf8) {
-                text = decoded
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return [] }
+
+        let links = parseLinks(text)
+        if !links.isEmpty { return links }
+
+        let jsonProfiles = parseJSONSubscription(text)
+        if !jsonProfiles.isEmpty { return jsonProfiles }
+
+        let yamlProfiles = parseClashYAML(text)
+        if !yamlProfiles.isEmpty { return yamlProfiles }
+
+        guard let decoded = decodeBase64(text), decoded != text else { return [] }
+        return parseSubscription(decoded)
+    }
+
+    private static func parseLinks(_ text: String) -> [VlessProfile] {
+        text.components(separatedBy: .newlines).compactMap { line in
+            var value = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if value.hasPrefix("- ") { value = String(value.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
+            if value.count >= 2, value.first == "\"", value.last == "\"" {
+                value = String(value.dropFirst().dropLast())
             }
+            guard value.lowercased().hasPrefix("vless://") else { return nil }
+            return VlessParser.parse(value)
+        }
+    }
+
+    private static func decodeBase64(_ text: String) -> String? {
+        var value = text.components(separatedBy: .whitespacesAndNewlines).joined()
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while value.count % 4 != 0 { value += "=" }
+        guard let data = Data(base64Encoded: value),
+              let decoded = String(data: data, encoding: .utf8),
+              !decoded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return decoded
+    }
+
+    private static func parseClashYAML(_ text: String) -> [VlessProfile] {
+        var profiles: [VlessProfile] = []
+        var current: [String: String]?
+        var parents: [(indent: Int, key: String)] = []
+        var inProxies = false
+
+        func finishCurrent() {
+            guard let values = current, let profile = profile(from: values) else { return }
+            profiles.append(profile)
         }
 
-        var result: [VlessProfile] = []
-        for line in text.components(separatedBy: CharacterSet.newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.lowercased().hasPrefix("vless://"),
-                  let profile = VlessParser.parse(trimmed) else { continue }
-            result.append(profile)
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            let indent = rawLine.prefix { $0 == " " }.count
+
+            if indent == 0 {
+                if line == "proxies:" || line.hasPrefix("proxies: ") {
+                    inProxies = true
+                    continue
+                }
+                if inProxies {
+                    finishCurrent()
+                    break
+                }
+            }
+            guard inProxies else { continue }
+
+            if line == "-" || line.hasPrefix("- ") {
+                finishCurrent()
+                current = [:]
+                parents = []
+                let mapping = line == "-" ? "" : String(line.dropFirst(2))
+                if !mapping.isEmpty {
+                    var values = current ?? [:]
+                    addYAMLMapping(mapping, indent: indent + 2, values: &values, parents: &parents)
+                    current = values
+                }
+                continue
+            }
+
+            if var values = current {
+                addYAMLMapping(line, indent: indent, values: &values, parents: &parents)
+                current = values
+            }
         }
-        return result
+        finishCurrent()
+        return profiles
+    }
+
+    private static func addYAMLMapping(_ source: String,
+                                       indent: Int,
+                                       values: inout [String: String],
+                                       parents: inout [(indent: Int, key: String)]) {
+        guard let colon = source.firstIndex(of: ":") else { return }
+        let key = String(source[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        let rawValue = String(source[source.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        while let last = parents.last, last.indent >= indent { parents.removeLast() }
+        let path = (parents.map { $0.key } + [key]).joined(separator: ".")
+        if rawValue.isEmpty || rawValue == "{}" {
+            parents.append((indent: indent, key: key))
+        } else {
+            values[path] = yamlScalar(rawValue)
+        }
+    }
+
+    private static func yamlScalar(_ rawValue: String) -> String {
+        var value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.count >= 2, value.first == "\"", value.last == "\"" {
+            value = String(value.dropFirst().dropLast())
+                .replacingOccurrences(of: "\\\"", with: "\"")
+                .replacingOccurrences(of: "\\\\", with: "\\")
+        } else if value.count >= 2, value.first == "'", value.last == "'" {
+            value = String(value.dropFirst().dropLast()).replacingOccurrences(of: "''", with: "'")
+        } else if let comment = value.range(of: " #") {
+            value = String(value[..<comment.lowerBound]).trimmingCharacters(in: .whitespaces)
+        }
+        return value
+    }
+
+    private static func profile(from values: [String: String]) -> VlessProfile? {
+        func first(_ keys: [String]) -> String? {
+            for key in keys {
+                if let value = values[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+                    return value
+                }
+            }
+            return nil
+        }
+
+        guard first(["type", "protocol"])?.lowercased() == "vless",
+              let address = first(["server", "address"]),
+              let uuid = first(["uuid", "id"]) else { return nil }
+        let port = Int(first(["port", "server_port"]) ?? "443") ?? 443
+        let network = first(["network", "transport.type"]) ?? "tcp"
+        let publicKey = first(["reality-opts.public-key", "reality-opts.public_key",
+                               "tls.reality.public-key", "tls.reality.public_key",
+                               "realitySettings.publicKey", "realitySettings.public_key", "pbk"])
+        let tlsEnabled = ["tls", "tls.enabled", "tlsSettings.enabled"].contains {
+            values[$0]?.lowercased() == "true"
+        }
+        let declaredSecurity = first(["security", "streamSettings.security"])?.lowercased()
+        let security = publicKey != nil ? "reality" : (tlsEnabled ? "tls" : (declaredSecurity ?? "none"))
+        let sni = first(["servername", "server-name", "sni", "tls.server-name", "tls.server_name",
+                         "tls.servername", "tlsSettings.serverName", "realitySettings.serverName"])
+        let fingerprint = first(["client-fingerprint", "fingerprint", "tls.fingerprint",
+                                 "realitySettings.fingerprint", "fp"])
+        let shortId = first(["reality-opts.short-id", "reality-opts.short_id",
+                             "tls.reality.short-id", "tls.reality.short_id",
+                             "realitySettings.shortId", "realitySettings.short_id", "sid"])
+        let path = first(["ws-opts.path", "ws.path", "transport.path", "grpc-opts.grpc-service-name",
+                          "grpc.service_name", "grpcSettings.serviceName", "path", "serviceName"])
+        let insecure = ["skip-cert-verify", "allowInsecure", "tls.insecure", "tlsSettings.allowInsecure"]
+            .contains { values[$0]?.lowercased() == "true" || values[$0] == "1" }
+
+        return VlessProfile(name: first(["name"]) ?? address,
+                            uuid: uuid,
+                            address: address,
+                            port: port,
+                            encryption: first(["encryption"]) ?? "none",
+                            network: network,
+                            flow: first(["flow"]),
+                            security: security,
+                            sni: sni,
+                            fingerprint: fingerprint,
+                            publicKey: publicKey,
+                            shortId: shortId,
+                            path: path,
+                            allowInsecure: insecure)
+    }
+
+    private static func parseJSONSubscription(_ text: String) -> [VlessProfile] {
+        guard let data = text.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { return [] }
+        if let array = root as? [[String: Any]] {
+            return array.compactMap { profile(fromJSON: $0) }
+        }
+        guard let dictionary = root as? [String: Any] else { return [] }
+        if let outbounds = dictionary["outbounds"] as? [[String: Any]] {
+            return outbounds.compactMap { profile(fromXrayOutbound: $0) }
+        }
+        if let proxies = dictionary["proxies"] as? [[String: Any]] {
+            return proxies.compactMap { profile(fromJSON: $0) }
+        }
+        if let servers = dictionary["servers"] as? [[String: Any]] {
+            return servers.compactMap { profile(fromJSON: $0) }
+        }
+        if let single = profile(fromJSON: dictionary) { return [single] }
+        return []
+    }
+
+    private static func profile(fromJSON object: [String: Any]) -> VlessProfile? {
+        var values: [String: String] = [:]
+        flattenJSON(object, prefix: "", into: &values)
+        if let type = object["type"] as? String { values["type"] = type }
+        if let protocolName = object["protocol"] as? String { values["protocol"] = protocolName }
+        return profile(from: values)
+    }
+
+    private static func profile(fromXrayOutbound object: [String: Any]) -> VlessProfile? {
+        guard (object["protocol"] as? String)?.lowercased() == "vless",
+              let settings = object["settings"] as? [String: Any],
+              let node = (settings["vnext"] as? [[String: Any]])?.first,
+              let user = (node["users"] as? [[String: Any]])?.first else { return nil }
+
+        var values: [String: String] = ["type": "vless"]
+        if let value = object["tag"] as? String { values["name"] = value }
+        if let value = node["address"] as? String { values["server"] = value }
+        if let value = node["port"] { values["port"] = jsonScalar(value) ?? "443" }
+        if let value = user["id"] as? String { values["uuid"] = value }
+        if let value = user["encryption"] as? String { values["encryption"] = value }
+        if let value = user["flow"] as? String { values["flow"] = value }
+
+        let stream = object["streamSettings"] as? [String: Any] ?? [:]
+        values["network"] = stream["network"] as? String ?? "tcp"
+        values["security"] = stream["security"] as? String ?? "none"
+        let tls = stream["tlsSettings"] as? [String: Any] ?? [:]
+        let reality = stream["realitySettings"] as? [String: Any] ?? [:]
+        values["sni"] = (reality["serverName"] as? String) ?? (tls["serverName"] as? String)
+        values["fingerprint"] = reality["fingerprint"] as? String
+        values["pbk"] = reality["publicKey"] as? String
+        values["sid"] = reality["shortId"] as? String
+        if let insecure = tls["allowInsecure"] as? Bool { values["allowInsecure"] = insecure ? "true" : "false" }
+        let ws = stream["wsSettings"] as? [String: Any] ?? [:]
+        let grpc = stream["grpcSettings"] as? [String: Any] ?? [:]
+        values["path"] = ws["path"] as? String ?? grpc["serviceName"] as? String
+        return profile(from: values)
+    }
+
+    private static func flattenJSON(_ object: [String: Any],
+                                    prefix: String,
+                                    into values: inout [String: String]) {
+        for (key, item) in object {
+            let path = prefix.isEmpty ? key : "\(prefix).\(key)"
+            if let nested = item as? [String: Any] {
+                flattenJSON(nested, prefix: path, into: &values)
+            } else if let scalar = jsonScalar(item) {
+                values[path] = scalar
+                if prefix.isEmpty { values[key] = scalar }
+            }
+        }
+    }
+
+    private static func jsonScalar(_ value: Any) -> String? {
+        if let string = value as? String { return string }
+        if let number = value as? NSNumber {
+            if String(cString: number.objCType) == "c" { return number.boolValue ? "true" : "false" }
+            return number.stringValue
+        }
+        return nil
     }
 }
 

@@ -4,7 +4,7 @@ import NetworkExtension
 final class VPNManager {
 
     static let shared = VPNManager()
-    static let extBundleID = "com.yourid.VlessApp.VlessPacketTunnel"
+    static let extBundleID = "com.zephrx0.vlesslite.packet-tunnel"
 
     enum State: String {
         case off = "disconnected"

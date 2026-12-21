@@ -178,7 +178,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
 
         // Vision имеет смысл только для Reality поверх TCP
-        let flow = (p.security == "reality" && p.network == "tcp") ? "xtls-rprx-vision" : ""
+        let flow = p.flow ?? ((p.security == "reality" && p.network == "tcp") ? "xtls-rprx-vision" : "")
 
         let config: [String: Any] = [
             "log": ["loglevel": "warning"],

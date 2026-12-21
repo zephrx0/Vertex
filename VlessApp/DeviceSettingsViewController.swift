@@ -3,15 +3,17 @@ import UIKit
 /// Shows the persistent device ID used by subscription providers.
 final class DeviceSettingsViewController: UIViewController {
 
-    private let hwidLabel = UILabel()
+    private let hwidField = UITextField()
     private let sendSwitch = UISwitch()
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Устройство"
         view.backgroundColor = colorBg
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Сохранить", style: .done,
+                                                            target: self, action: #selector(saveHWID))
         setupUI()
-        hwidLabel.text = ServerStore.shared.hwid
+        hwidField.text = ServerStore.shared.hwid
         sendSwitch.isOn = ServerStore.shared.sendsHWID
     }
 
@@ -27,10 +29,16 @@ final class DeviceSettingsViewController: UIViewController {
         titleLabel.textColor = colorText
         titleLabel.font = UIFont.systemFont(ofSize: 17, weight: .medium)
 
-        hwidLabel.textColor = UIColor(white: 0.65, alpha: 1)
-        hwidLabel.font = UIFont(name: "Menlo", size: 13) ?? UIFont.systemFont(ofSize: 13)
-        hwidLabel.numberOfLines = 0
-        hwidLabel.lineBreakMode = .byCharWrapping
+        hwidField.borderStyle = .roundedRect
+        hwidField.textColor = UIColor(white: 0.75, alpha: 1)
+        hwidField.font = UIFont(name: "Menlo", size: 12) ?? UIFont.systemFont(ofSize: 12)
+        hwidField.autocapitalizationType = .allCharacters
+        hwidField.autocorrectionType = .no
+        hwidField.spellCheckingType = .no
+        hwidField.clearButtonMode = .whileEditing
+        hwidField.adjustsFontSizeToFitWidth = true
+        hwidField.minimumFontSize = 10
+        hwidField.backgroundColor = UIColor(white: 1, alpha: 0.07)
 
         let copyButton = UIButton(type: .system)
         copyButton.setTitle("Скопировать HWID", for: .normal)
@@ -57,7 +65,7 @@ final class DeviceSettingsViewController: UIViewController {
         hint.numberOfLines = 0
 
         container.addArrangedSubview(titleLabel)
-        container.addArrangedSubview(hwidLabel)
+        container.addArrangedSubview(hwidField)
         container.addArrangedSubview(copyButton)
         container.addArrangedSubview(toggleRow)
         container.addArrangedSubview(hint)
@@ -70,8 +78,24 @@ final class DeviceSettingsViewController: UIViewController {
     }
 
     @objc private func copyHWID() {
-        UIPasteboard.general.string = ServerStore.shared.hwid
+        UIPasteboard.general.string = (hwidField.text ?? ServerStore.shared.hwid)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let alert = UIAlertController(title: nil, message: "HWID скопирован", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true, completion: nil)
+    }
+
+    @objc private func saveHWID() {
+        let value = (hwidField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else {
+            let alert = UIAlertController(title: nil, message: "HWID не может быть пустым", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            present(alert, animated: true, completion: nil)
+            return
+        }
+        ServerStore.shared.setHWID(value)
+        hwidField.text = ServerStore.shared.hwid
+        let alert = UIAlertController(title: nil, message: "HWID сохранён", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true, completion: nil)
     }

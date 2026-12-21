@@ -91,6 +91,9 @@ class SubscriptionViewController: UIViewController {
         spinner.startAnimating()
         var request = URLRequest(url: url)
         request.timeoutInterval = 25
+        request.setValue("Rabbit-Hole/iOS (1.7.3-253; language ru_RU)", forHTTPHeaderField: "User-Agent")
+        request.setValue("text/plain, application/yaml, text/yaml, application/json, */*",
+                         forHTTPHeaderField: "Accept")
         if ServerStore.shared.sendsHWID {
             request.setValue(ServerStore.shared.hwid, forHTTPHeaderField: "X-HWID")
         }
@@ -113,9 +116,10 @@ class SubscriptionViewController: UIViewController {
                     strongSelf.alert("Не удалось прочитать подписку")
                     return
                 }
-                let profiles = VlessProfile.parseSubscription(body)
+                let profiles = VlessProfile.parseSubscription(body.replacingOccurrences(of: "\u{feff}", with: ""))
                 guard !profiles.isEmpty else {
-                    strongSelf.alert("В подписке не найдено ссылок vless://")
+                    let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? "неизвестный формат"
+                    strongSelf.alert("Подписка ответила в формате \(contentType), но профили VLESS не найдены")
                     return
                 }
                 var added = 0
@@ -123,8 +127,13 @@ class SubscriptionViewController: UIViewController {
                     added += 1
                 }
                 NotificationCenter.default.post(name: Notification.Name("serversChanged"), object: nil)
-                strongSelf.alert("Добавлено серверов: \(added)" +
-                    (added < profiles.count ? " (дубликатов пропущено: \(profiles.count - added))" : ""))
+                let missingSecurity = profiles.filter { $0.security == "none" }.count
+                var result = "Добавлено серверов: \(added)"
+                if added < profiles.count { result += " (дубликатов пропущено: \(profiles.count - added))" }
+                if missingSecurity > 0 {
+                    result += "\n\nВ \(missingSecurity) профилях нет TLS/Reality-параметров в ответе подписки."
+                }
+                strongSelf.alert(result)
             }
         }.resume()
     }
