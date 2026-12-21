@@ -26,8 +26,8 @@ final class VPNManager {
         return manager?.connection as? NETunnelProviderSession
     }
 
-    /// Загружает (или создаёт) наш профиль. Фильтрует только профили
-    /// нашего extension — чужие VPN не трогаем, дубликаты удаляем.
+    /// Сохраняет выбранный VLESS-профиль прямо в системный providerConfiguration,
+    /// чтобы туннель поднимался даже при недоступном App Group.
     func prepare(completion: @escaping (Error?) -> Void) {
         NETunnelProviderManager.loadAllFromPreferences { managers, error in
             if let error = error { completion(error); return }
@@ -38,22 +38,24 @@ final class VPNManager {
             }
             for extra in ours.dropFirst() { extra.removeFromPreferences() }
 
+            let selected = ServerStore.shared.selected
+            var providerCfg: [String: Any] = ["version": NSNumber(value: 2)]
+            if let json = selected?.toJSONString() {
+                providerCfg["selectedProfileJSON"] = json
+            }
+
             let manager = ours.first ?? NETunnelProviderManager()
             manager.loadFromPreferences { loadError in
-                if loadError != nil || !VPNManager.isConfigured(manager) {
-                    let proto = NETunnelProviderProtocol()
-                    proto.providerBundleIdentifier = VPNManager.extBundleID
-                    proto.serverAddress = ServerStore.shared.selected?.address ?? "Vertex"
-                    proto.providerConfiguration = ["version": NSNumber(value: 1)]
-                    proto.disconnectOnSleep = false
-                    manager.protocolConfiguration = proto
-                    manager.localizedDescription = "Vertex"
-                } else if let proto = manager.protocolConfiguration as? NETunnelProviderProtocol {
-                    proto.serverAddress = ServerStore.shared.selected?.address ?? proto.serverAddress ?? "Vertex"
-                    proto.disconnectOnSleep = false
-                    manager.protocolConfiguration = proto
-                }
+                let proto = (loadError == nil ? (manager.protocolConfiguration as? NETunnelProviderProtocol) : nil)
+                    ?? NETunnelProviderProtocol()
+                proto.providerBundleIdentifier = VPNManager.extBundleID
+                proto.serverAddress = selected?.address ?? proto.serverAddress ?? "Vertex"
+                proto.providerConfiguration = providerCfg
+                proto.disconnectOnSleep = false
+                manager.protocolConfiguration = proto
+                manager.localizedDescription = "Vertex"
                 manager.isEnabled = true
+
                 manager.saveToPreferences { saveError in
                     manager.loadFromPreferences { _ in
                         self.manager = manager
@@ -62,14 +64,6 @@ final class VPNManager {
                 }
             }
         }
-    }
-
-    private static func isConfigured(_ manager: NETunnelProviderManager) -> Bool {
-        guard let proto = manager.protocolConfiguration as? NETunnelProviderProtocol,
-              proto.providerBundleIdentifier == VPNManager.extBundleID else {
-            return false
-        }
-        return manager.localizedDescription == "Vertex"
     }
 
     func connect(completion: @escaping (Error?) -> Void) {
@@ -86,7 +80,11 @@ final class VPNManager {
             }
             do {
                 ServerStore.shared.setTunnelPhase("request-sent")
-                try session.startVPNTunnel()
+                var startOptions: [String: NSObject]? = nil
+                if let json = ServerStore.shared.selected?.toJSONString() {
+                    startOptions = ["selectedProfileJSON": json as NSString]
+                }
+                try session.startVPNTunnel(options: startOptions)
                 completion(nil)
             } catch {
                 ServerStore.shared.recordTunnelIssue(error.localizedDescription, phase: "start-rejected")
@@ -99,8 +97,6 @@ final class VPNManager {
         session?.stopVPNTunnel()
     }
 
-    /// Переподключение с новым выбранным сервером: дожидаемся реального завершения
-    /// предыдущего процесса PacketTunnel (на iPhone 5s выгрузка Xray занимает > 0.7 с).
     func reconnect(completion: @escaping (Error?) -> Void) {
         disconnect()
         waitUntilDisconnected(attemptsLeft: 25) { [weak self] in
@@ -119,8 +115,6 @@ final class VPNManager {
         }
     }
 
-    /// Пинг через процесс PacketTunnelExtension, чтобы при включённом VPN
-    /// не замерять фейковый локальный SYN-ACK от lwIP (1–3 мс).
     func measureServerViaTunnel(host: String, port: Int, completion: @escaping (Int?) -> Void) -> Bool {
         guard status == .connected,
               let session = session,

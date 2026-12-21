@@ -59,18 +59,17 @@ class AddServerViewController: UIViewController, UITextFieldDelegate {
         return true
     }
 
-    private func labeledField(_ placeholder: String, keyboardType: UIKeyboardType = .default) -> UITextField {
+    private func labeledField(_ titleText: String, keyboardType: UIKeyboardType = .default) -> UITextField {
         let container = UIView()
         container.translatesAutoresizingMaskIntoConstraints = false
 
         let label = UILabel()
-        label.text = placeholder
+        label.text = titleText
         label.font = UIFont.systemFont(ofSize: 12)
-        label.textColor = .gray
+        label.textColor = colorSubtext
         label.translatesAutoresizingMaskIntoConstraints = false
 
         let field = UITextField()
-        field.borderStyle = .roundedRect
         field.autocorrectionType = .no
         field.autocapitalizationType = .none
         field.spellCheckingType = .no
@@ -78,8 +77,7 @@ class AddServerViewController: UIViewController, UITextFieldDelegate {
         field.returnKeyType = .done
         field.delegate = self
         field.font = UIFont.systemFont(ofSize: 14)
-        field.backgroundColor = .white
-        field.textColor = colorText
+        styleInputField(field)
         field.translatesAutoresizingMaskIntoConstraints = false
 
         container.addSubview(label)
@@ -93,9 +91,9 @@ class AddServerViewController: UIViewController, UITextFieldDelegate {
             field.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             field.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             field.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            field.heightAnchor.constraint(equalToConstant: 36)
+            field.heightAnchor.constraint(equalToConstant: 38)
         ])
-        field.accessibilityLabel = placeholder
+        field.accessibilityLabel = titleText
         stackView.addArrangedSubview(container)
         return field
     }
@@ -135,10 +133,12 @@ class AddServerViewController: UIViewController, UITextFieldDelegate {
         let netLabel = UILabel()
         netLabel.text = "Транспорт"
         netLabel.font = UIFont.systemFont(ofSize: 12)
-        netLabel.textColor = .gray
+        netLabel.textColor = colorSubtext
         networkControl = UISegmentedControl(items: ["tcp", "ws", "grpc"])
         networkControl.selectedSegmentIndex = 0
-        networkControl.tintColor = colorAccent
+        if #available(iOS 13.0, *) {} else {
+            networkControl.tintColor = colorAccent
+        }
         stackView.addArrangedSubview(netLabel)
         stackView.addArrangedSubview(networkControl)
 
@@ -150,10 +150,12 @@ class AddServerViewController: UIViewController, UITextFieldDelegate {
         let secLabel = UILabel()
         secLabel.text = "Безопасность"
         secLabel.font = UIFont.systemFont(ofSize: 12)
-        secLabel.textColor = .gray
+        secLabel.textColor = colorSubtext
         securityControl = UISegmentedControl(items: ["none", "tls", "reality"])
         securityControl.selectedSegmentIndex = 1
-        securityControl.tintColor = colorAccent
+        if #available(iOS 13.0, *) {} else {
+            securityControl.tintColor = colorAccent
+        }
         stackView.addArrangedSubview(secLabel)
         stackView.addArrangedSubview(securityControl)
 

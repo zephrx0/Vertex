@@ -30,7 +30,21 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         packetSink = nil
         UserDefaults(suiteName: ServerStore.groupName)?.removeObject(forKey: "tun.last.issue")
         ServerStore.shared.setTunnelPhase("provider-started")
-        guard let profile = ServerStore.shared.selected else {
+        let resolvedProfile: VlessProfile? = {
+            if let json = (options?["selectedProfileJSON"] as? NSString) as String?,
+               !json.isEmpty,
+               let p = VlessProfile.fromJSONString(json) {
+                return p
+            }
+            if let proto = self.protocolConfiguration as? NETunnelProviderProtocol,
+               let json = proto.providerConfiguration?["selectedProfileJSON"] as? String,
+               !json.isEmpty,
+               let p = VlessProfile.fromJSONString(json) {
+                return p
+            }
+            return ServerStore.shared.selected
+        }()
+        guard let profile = resolvedProfile else {
             recordTunnelIssue("No selected VLESS profile", phase: "profile-missing")
             completionHandler(NSError(domain: "Vless", code: 1,
                                       userInfo: [NSLocalizedDescriptionKey: "Профиль не выбран, добавьте сервер в приложении"]))
@@ -455,10 +469,9 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
         lock.unlock()
 
         if let pkts = immediatePackets, let protos = immediateProtocols {
-            flushQueue.async { [weak self] () -> Void in
-                autoreleasepool { () -> Void in
-                    guard let self = self else { return }
-                    _ = self.flow.writePackets(pkts, withProtocols: protos)
+            flushQueue.async { [weak self] in
+                autoreleasepool {
+                    self?.flow.writePackets(pkts, withProtocols: protos)
                 }
             }
         } else if shouldSchedule {

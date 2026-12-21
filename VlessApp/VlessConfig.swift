@@ -33,6 +33,26 @@ struct VlessProfile: Codable {
         return VlessProfile.canonicalUUID(uuid)
     }
 
+    var isUnsupportedTransport: Bool {
+        let net = network.lowercased()
+        return net == "xhttp" || net == "splithttp" || net == "httpupgrade" || net == "kcp" || net == "mkcp" || net == "quic"
+    }
+
+    var isDummyInfoEntry: Bool {
+        let h = VlessProfile.cleanHost(address).lowercased()
+        return port <= 1 && !h.contains(".") && !h.contains(":")
+    }
+
+    func toJSONString() -> String? {
+        guard let data = try? JSONEncoder().encode(self) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func fromJSONString(_ json: String) -> VlessProfile? {
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(VlessProfile.self, from: data)
+    }
+
     static func cleanHost(_ raw: String) -> String {
         var h = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if h.hasPrefix("[") && h.hasSuffix("]") && h.count > 2 {

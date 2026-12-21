@@ -31,12 +31,10 @@ final class DeviceSettingsViewController: UIViewController {
 
         let deviceLabel = UILabel()
         deviceLabel.text = "\(DeviceInfo.modelName) · iOS \(DeviceInfo.operatingSystemVersion)"
-        deviceLabel.textColor = .gray
+        deviceLabel.textColor = colorSubtext
         deviceLabel.font = UIFont.systemFont(ofSize: 13)
         deviceLabel.numberOfLines = 0
 
-        hwidField.borderStyle = .roundedRect
-        hwidField.textColor = colorText
         hwidField.font = UIFont(name: "Menlo", size: 12) ?? UIFont.systemFont(ofSize: 12)
         hwidField.autocapitalizationType = .allCharacters
         hwidField.autocorrectionType = .no
@@ -44,7 +42,8 @@ final class DeviceSettingsViewController: UIViewController {
         hwidField.clearButtonMode = .whileEditing
         hwidField.adjustsFontSizeToFitWidth = true
         hwidField.minimumFontSize = 10
-        hwidField.backgroundColor = .white
+        styleInputField(hwidField)
+        hwidField.heightAnchor.constraint(equalToConstant: 40).isActive = true
 
         let copyButton = UIButton(type: .system)
         copyButton.setTitle("Скопировать HWID", for: .normal)
@@ -59,14 +58,15 @@ final class DeviceSettingsViewController: UIViewController {
         toggleLabel.text = "Отправлять HWID в подписку"
         toggleLabel.textColor = colorText
         toggleLabel.font = UIFont.systemFont(ofSize: 15)
+        sendSwitch.onTintColor = colorAccent
+        sendSwitch.addTarget(self, action: #selector(toggleHWID), for: .valueChanged)
         toggleRow.addArrangedSubview(toggleLabel)
         toggleRow.addArrangedSubview(UIView())
         toggleRow.addArrangedSubview(sendSwitch)
-        sendSwitch.addTarget(self, action: #selector(toggleHWID), for: .valueChanged)
 
         let hint = UILabel()
         hint.text = "Некоторые подписки используют HWID для привязки устройства. Идентификатор хранится на этом устройстве."
-        hint.textColor = .gray
+        hint.textColor = colorSubtext
         hint.font = UIFont.systemFont(ofSize: 12)
         hint.numberOfLines = 0
 

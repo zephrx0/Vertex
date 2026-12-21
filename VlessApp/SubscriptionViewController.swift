@@ -8,7 +8,10 @@ class SubscriptionViewController: UIViewController {
     private var didAutoFetch = false
 
     private let urlField = UITextField()
-    private let spinner = UIActivityIndicatorView(style: .gray)
+    private let spinner: UIActivityIndicatorView = {
+        if #available(iOS 13.0, *) { return UIActivityIndicatorView(style: .medium) }
+        return UIActivityIndicatorView(style: .gray)
+    }()
     private let hintLabel = UILabel()
 
     init(subscriptionURL: String? = nil, fetchOnAppear: Bool = false) {
@@ -46,14 +49,13 @@ class SubscriptionViewController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
 
-        urlField.placeholder = "https://…/sub"
-        urlField.borderStyle = .roundedRect
         urlField.keyboardType = .URL
         urlField.autocorrectionType = .no
         urlField.autocapitalizationType = .none
+        urlField.clearButtonMode = .whileEditing
         urlField.font = UIFont.systemFont(ofSize: 15)
-        urlField.backgroundColor = .white
-        urlField.textColor = colorText
+        styleInputField(urlField, placeholder: "https://…/sub")
+        urlField.heightAnchor.constraint(equalToConstant: 42).isActive = true
 
         let button = UIButton(type: .system)
         button.setTitle("Загрузить и добавить", for: .normal)
@@ -68,7 +70,7 @@ class SubscriptionViewController: UIViewController {
 
         hintLabel.numberOfLines = 0
         hintLabel.font = UIFont.systemFont(ofSize: 12)
-        hintLabel.textColor = .gray
+        hintLabel.textColor = colorSubtext
         hintLabel.text = "Поддерживаются ссылки VLESS, подписки в формате Clash/Mihomo YAML или JSON, а также base64."
 
         stack.addArrangedSubview(urlField)
@@ -92,9 +94,6 @@ class SubscriptionViewController: UIViewController {
         spinner.startAnimating()
         var request = URLRequest(url: url)
         request.timeoutInterval = 25
-        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.9"
-        // Subscription panels choose their payload format from User-Agent.
-        // Happ-compatible Xray subscriptions contain the JSON outbounds parsed below.
         request.setValue("Happ/6.6.0/ios", forHTTPHeaderField: "User-Agent")
         request.setValue("text/plain, application/yaml, text/yaml, application/json, */*",
                          forHTTPHeaderField: "Accept")
@@ -128,7 +127,7 @@ class SubscriptionViewController: UIViewController {
                     let contentType = (response as? HTTPURLResponse)?.allHeaderFields.first(where: {
                         String(describing: $0.key).caseInsensitiveCompare("Content-Type") == .orderedSame
                     }).map { String(describing: $0.value) } ?? "неизвестный формат"
-                    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.9"
+                    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0"
                     let outline = VlessProfile.jsonSubscriptionOutline(body).map { "\n\($0)" } ?? ""
                     strongSelf.alert("Vertex \(appVersion): ответ \(contentType), профили VLESS не найдены.\(outline)")
                     return
@@ -138,7 +137,7 @@ class SubscriptionViewController: UIViewController {
                     added += 1
                 }
                 NotificationCenter.default.post(name: Notification.Name("serversChanged"), object: nil)
-                let missingSecurity = profiles.filter { $0.security == "none" }.count
+                let missingSecurity = profiles.filter { $0.security == "none" && !$0.isDummyInfoEntry }.count
                 var result = "Добавлено серверов: \(added)"
                 if added < profiles.count { result += " (дубликатов пропущено: \(profiles.count - added))" }
                 if missingSecurity > 0 {

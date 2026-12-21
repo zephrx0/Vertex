@@ -2,9 +2,56 @@ import UIKit
 import NetworkExtension
 import Network
 
-let colorBg = UIColor.groupTableViewBackground
-let colorAccent = UIColor(red: 0, green: 122/255, blue: 1, alpha: 1)
-let colorText = UIColor.darkText
+let colorBg: UIColor = {
+    if #available(iOS 13.0, *) { return .systemGroupedBackground }
+    return .groupTableViewBackground
+}()
+
+let colorCardBg: UIColor = {
+    if #available(iOS 13.0, *) { return .secondarySystemGroupedBackground }
+    return .white
+}()
+
+let colorFieldBg: UIColor = {
+    if #available(iOS 13.0, *) { return .secondarySystemGroupedBackground }
+    return .white
+}()
+
+let colorAccent: UIColor = {
+    if #available(iOS 13.0, *) { return .systemBlue }
+    return UIColor(red: 0, green: 122/255, blue: 1, alpha: 1)
+}()
+
+let colorText: UIColor = {
+    if #available(iOS 13.0, *) { return .label }
+    return .darkText
+}()
+
+let colorSubtext: UIColor = {
+    if #available(iOS 13.0, *) { return .secondaryLabel }
+    return UIColor(white: 0.45, alpha: 1)
+}()
+
+func styleInputField(_ field: UITextField, placeholder: String? = nil) {
+    field.borderStyle = .none
+    field.backgroundColor = colorFieldBg
+    field.textColor = colorText
+    field.tintColor = colorAccent
+    field.layer.cornerRadius = 8
+    field.clipsToBounds = true
+    field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+    field.leftViewMode = .always
+    if field.clearButtonMode == .never {
+        field.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+        field.rightViewMode = .always
+    }
+    if let ph = placeholder {
+        field.attributedPlaceholder = NSAttributedString(
+            string: ph,
+            attributes: [.foregroundColor: colorSubtext]
+        )
+    }
+}
 
 /// Главный экран: статус, кнопка подключения, список серверов,
 /// добавление по QR / ссылке / подписке / вручную.
@@ -28,8 +75,6 @@ class MainViewController: UIViewController {
     private var pendingStartAt: TimeInterval?
     private var manualStopPending = false
     private var lastObservedVPNState: VPNManager.State = .off
-
-    // MARK: - Жизненный цикл
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -84,7 +129,10 @@ class MainViewController: UIViewController {
     }
 
     @objc private func serversChanged() {
-        DispatchQueue.main.async { [weak self] in self?.reloadServers() }
+        DispatchQueue.main.async {
+            VPNManager.shared.prepare { _ in }
+            self.reloadServers()
+        }
     }
 
     @objc private func externalImport(_ note: Notification) {
@@ -99,21 +147,31 @@ class MainViewController: UIViewController {
         reloadServers()
     }
 
-    // MARK: - Интерфейс
-
     private func setupTable() {
+        vpnSwitch.onTintColor = colorAccent
+        vpnSwitch.addTarget(self, action: #selector(toggleVPN), for: .valueChanged)
+
         statusCell.textLabel?.text = "VPN"
         statusCell.selectionStyle = .none
         statusCell.accessoryView = vpnSwitch
-        vpnSwitch.addTarget(self, action: #selector(toggleVPN), for: .valueChanged)
+
         pingCell.textLabel?.text = "Проверить пинг"
+
         rxCell.textLabel?.text = "Получено"
         rxCell.selectionStyle = .none
+
         txCell.textLabel?.text = "Отправлено"
         txCell.selectionStyle = .none
+
+        for cell in [statusCell, pingCell, rxCell, txCell] {
+            cell.backgroundColor = colorCardBg
+            cell.textLabel?.textColor = colorText
+            cell.detailTextLabel?.textColor = colorSubtext
+        }
         updateTraffic()
 
         tableView.frame = view.bounds
+        tableView.backgroundColor = colorBg
         tableView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         tableView.dataSource = self
         tableView.delegate = self
@@ -129,8 +187,6 @@ class MainViewController: UIViewController {
         let add = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(addServerTapped))
         navigationItem.rightBarButtonItem = add
     }
-
-    // MARK: - Данные
 
     private func reloadServers() {
         servers = ServerStore.shared.servers
@@ -202,8 +258,6 @@ class MainViewController: UIViewController {
         txCell.detailTextLabel?.text = fmt(ServerStore.shared.bytesOut)
     }
 
-    // MARK: - Действия
-
     @objc private func toggleVPN() {
         if VPNManager.shared.status != .off {
             manualStopPending = true
@@ -212,8 +266,20 @@ class MainViewController: UIViewController {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.updateUI() }
             return
         }
-        guard ServerStore.shared.selected != nil else {
+        guard let selected = ServerStore.shared.selected else {
+            vpnSwitch.setOn(false, animated: true)
             showAlert(title: "Нет сервера", message: "Сначала добавьте и выберите сервер")
+            return
+        }
+        if selected.isDummyInfoEntry {
+            vpnSwitch.setOn(false, animated: true)
+            showAlert(title: "Информационная строка", message: "Это заголовок подписки, выберите реальный сервер ниже")
+            return
+        }
+        if selected.isUnsupportedTransport {
+            vpnSwitch.setOn(false, animated: true)
+            showAlert(title: "Транспорт не поддерживается",
+                      message: "Сервер использует \(selected.network), который не поддерживается ядром под iOS 12+. Выберите сервер с grpc, ws или tcp.")
             return
         }
         manualStopPending = false
@@ -236,8 +302,12 @@ class MainViewController: UIViewController {
 
     @objc private func pingSelectedServer() {
         guard let profile = ServerStore.shared.selected,
+              !profile.isDummyInfoEntry,
               let rawPort = UInt16(exactly: profile.port),
-              let port = NWEndpoint.Port(rawValue: rawPort) else { return }
+              let port = NWEndpoint.Port(rawValue: rawPort) else {
+            pingCell.detailTextLabel?.text = "—"
+            return
+        }
         cancelPing()
         pingIdentifier += 1
         let identifier = pingIdentifier
@@ -249,8 +319,6 @@ class MainViewController: UIViewController {
         }
         pingTimeout = timeout
 
-        // При активном VPN пингуем из процесса PacketTunnelExtension, чтобы не
-        // замерять локальный SYN-ACK от lwIP (1–3 мс) и не гонять пинг через старый прокси.
         if VPNManager.shared.measureServerViaTunnel(host: VlessProfile.cleanHost(profile.address), port: profile.port, completion: { [weak self] ms in
             if let ms = ms {
                 self?.finishPing(identifier: identifier, result: "\(ms) мс")
@@ -370,6 +438,7 @@ class MainViewController: UIViewController {
                 duplicates += 1
             }
         }
+        VPNManager.shared.prepare { _ in }
         reloadServers()
         if imported > 0 {
             let suffix = duplicates > 0 ? " (дубликатов пропущено: \(duplicates))" : ""
@@ -400,23 +469,12 @@ class MainViewController: UIViewController {
         present(activity, animated: true, completion: nil)
     }
 
-    private func confirmReconnect(completion: @escaping () -> Void) {
-        let alert = UIAlertController(title: "Переподключить?",
-                                      message: "Выбран другой сервер",
-                                      preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Да", style: .default) { _ in completion() })
-        alert.addAction(UIAlertAction(title: "Позже", style: .cancel))
-        present(alert, animated: true, completion: nil)
-    }
-
     private func showAlert(title: String, message: String?) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true, completion: nil)
     }
 }
-
-// MARK: - UITableViewDataSource / Delegate
 
 extension MainViewController: UITableViewDataSource, UITableViewDelegate {
 
@@ -446,6 +504,7 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
         if indexPath.section == 1 { return [pingCell, rxCell, txCell][indexPath.row] }
         if indexPath.section == 3 {
             let add = UITableViewCell(style: .default, reuseIdentifier: nil)
+            add.backgroundColor = colorCardBg
             add.textLabel?.text = "Добавить сервер…"
             add.textLabel?.textColor = colorAccent
             return add
@@ -454,16 +513,17 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
             ?? UITableViewCell(style: .subtitle, reuseIdentifier: "server")
         let profile = servers[indexPath.row]
 
-        cell.backgroundColor = .white
+        cell.backgroundColor = colorCardBg
         cell.textLabel?.text = profile.name
-        cell.textLabel?.textColor = colorText
+        cell.textLabel?.textColor = (profile.isUnsupportedTransport || profile.isDummyInfoEntry) ? colorSubtext : colorText
         cell.textLabel?.font = UIFont.systemFont(ofSize: 17)
 
         var detail = profile.hostLabel
         if profile.security != "none" { detail += ", \(profile.security.capitalized)" }
         if profile.network != "tcp" { detail += ", \(profile.network)" }
+        if profile.isUnsupportedTransport { detail += " (не поддерживается)" }
         cell.detailTextLabel?.text = detail
-        cell.detailTextLabel?.textColor = UIColor(white: 0.55, alpha: 1)
+        cell.detailTextLabel?.textColor = colorSubtext
         cell.detailTextLabel?.font = UIFont.systemFont(ofSize: 12)
 
         cell.accessoryType = indexPath.row == ServerStore.shared.selectedIndex ? .checkmark : .none
@@ -476,6 +536,16 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
         if indexPath.section == 3 { addServerTapped() }
         if indexPath.section == 1 && indexPath.row == 0 { pingSelectedServer() }
         guard indexPath.section == 2 else { return }
+        let profile = servers[indexPath.row]
+        if profile.isDummyInfoEntry {
+            showAlert(title: "Информационная строка", message: "Это заголовок подписки, выберите реальный сервер ниже")
+            return
+        }
+        if profile.isUnsupportedTransport {
+            showAlert(title: "Транспорт не поддерживается",
+                      message: "Сервер использует \(profile.network), который не поддерживается ядром под iOS 12+. Выберите сервер с grpc, ws или tcp.")
+            return
+        }
         let previousIndex = ServerStore.shared.selectedIndex
         let wasSelected = previousIndex == indexPath.row
 
@@ -502,6 +572,7 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
         }
 
         ServerStore.shared.select(at: indexPath.row)
+        VPNManager.shared.prepare { _ in }
         updateUI()
         pingSelectedServer()
     }
@@ -515,6 +586,8 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
         if removingActive {
             manualStopPending = true
             VPNManager.shared.disconnect()
+        } else {
+            VPNManager.shared.prepare { _ in }
         }
         reloadServers()
     }

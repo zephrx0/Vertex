@@ -69,9 +69,9 @@ second network stack without replacing and verifying the complete packet path.
 
 - The workflow uses Go 1.20.14 on macOS 15 (never newer: Go 1.21+ dropped iOS 12), runs `scripts/build-core.sh`, generates
   the Xcode project and creates a fake-signed jailbreak IPA with `ldid`.
-- Current app version is 2.2, build 13. When changing it, update both app and
+- Current app version is 2.3, build 14. When changing it, update both app and
   extension `Info.plist` files, the IPA filename and artifact name together.
-- Current workflow artifact is `vertex-2.2-ipa`, containing `vertex_v2.2.ipa`.
+- Current workflow artifact is `vertex-2.3-ipa`, containing `vertex_v2.3.ipa`.
   Download the artifact from the run for the current commit; do not reuse an IPA
   from an earlier run or an older artifact with the generic historical name.
 - After a successful workflow, verify both app and extension executables are in

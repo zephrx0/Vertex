@@ -9,6 +9,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let vc = UINavigationController(rootViewController: MainViewController())
         let appWindow = UIWindow(frame: UIScreen.main.bounds)
+        appWindow.backgroundColor = colorBg
+        appWindow.tintColor = colorAccent
         appWindow.rootViewController = vc
         appWindow.makeKeyAndVisible()
         window = appWindow
