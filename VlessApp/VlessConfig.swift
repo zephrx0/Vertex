@@ -253,39 +253,75 @@ extension VlessProfile {
     private static func parseJSONSubscription(_ text: String) -> [VlessProfile] {
         guard let data = text.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { return [] }
-        if let array = root as? [[String: Any]] {
-            return array.flatMap { object -> [VlessProfile] in
-                if let profile = profile(fromJSON: object) { return [profile] }
-                return profiles(fromJSONConfig: object)
+        let candidates = extractJSONProfiles(from: root, fallbackName: nil)
+        var profiles: [VlessProfile] = []
+        for candidate in candidates where !profiles.contains(where: { $0.url == candidate.url }) {
+            profiles.append(candidate)
+        }
+        return profiles
+    }
+
+    private static func extractJSONProfiles(from value: Any,
+                                            fallbackName: String?,
+                                            depth: Int = 0) -> [VlessProfile] {
+        guard depth < 12 else { return [] }
+        if let object = value as? [String: Any] {
+            let name = (object["remarks"] as? String) ?? (object["name"] as? String) ?? fallbackName
+            if let xrayProfile = profile(fromXrayOutbound: object, fallbackName: name) {
+                return [xrayProfile]
+            }
+            if let directProfile = profile(fromJSON: object) {
+                return [directProfile]
+            }
+            return object.values.flatMap { extractJSONProfiles(from: $0, fallbackName: name, depth: depth + 1) }
+        }
+        if let array = value as? [Any] {
+            return array.flatMap { extractJSONProfiles(from: $0, fallbackName: fallbackName, depth: depth + 1) }
+        }
+        if let string = value as? String {
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.lowercased().contains("vless://") { return parseLinks(trimmed) }
+            if trimmed.first == "{" || trimmed.first == "[",
+               let data = trimmed.data(using: .utf8),
+               let nested = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
+                return extractJSONProfiles(from: nested, fallbackName: fallbackName, depth: depth + 1)
+            }
+            let encoded = trimmed.hasPrefix("base64:") ? String(trimmed.dropFirst("base64:".count)) : trimmed
+            guard let decoded = decodeBase64(encoded), decoded != encoded else { return [] }
+            let body = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+            if body.lowercased().contains("vless://") { return parseLinks(body) }
+            if let data = body.data(using: .utf8),
+               let nested = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
+                return extractJSONProfiles(from: nested, fallbackName: fallbackName, depth: depth + 1)
             }
         }
-        guard let dictionary = root as? [String: Any] else { return [] }
-        if let outbounds = dictionary["outbounds"] as? [[String: Any]] {
-            return profiles(fromOutbounds: outbounds, configName: dictionary["remarks"] as? String)
-        }
-        if let proxies = dictionary["proxies"] as? [[String: Any]] {
-            return proxies.compactMap { profile(fromJSON: $0) }
-        }
-        if let servers = dictionary["servers"] as? [[String: Any]] {
-            return servers.compactMap { profile(fromJSON: $0) }
-        }
-        if let xrayOutbound = profile(fromXrayOutbound: dictionary) { return [xrayOutbound] }
-        if let single = profile(fromJSON: dictionary) { return [single] }
         return []
     }
 
-    private static func profiles(fromJSONConfig object: [String: Any]) -> [VlessProfile] {
-        guard let outbounds = object["outbounds"] as? [[String: Any]] else { return [] }
-        return profiles(fromOutbounds: outbounds, configName: object["remarks"] as? String)
-    }
+    static func jsonSubscriptionOutline(_ text: String) -> String? {
+        guard let data = text.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { return nil }
 
-    private static func profiles(fromOutbounds outbounds: [[String: Any]],
-                                 configName: String?) -> [VlessProfile] {
-        let xrayProfiles = outbounds.compactMap {
-            profile(fromXrayOutbound: $0, fallbackName: configName)
+        func keys(_ value: Any?) -> String? {
+            guard let object = value as? [String: Any] else { return nil }
+            return object.keys.sorted().prefix(12).joined(separator: ", ")
         }
-        if !xrayProfiles.isEmpty { return xrayProfiles }
-        return outbounds.compactMap { profile(fromJSON: $0) }
+
+        if let object = root as? [String: Any] {
+            var summary = "Поля: \(object.keys.sorted().prefix(12).joined(separator: ", "))"
+            for key in ["outbounds", "proxies", "servers", "nodes", "configs", "data"] {
+                if let values = object[key] as? [Any], let first = values.first, let firstKeys = keys(first) {
+                    summary += "; \(key)[0]: \(firstKeys)"
+                    break
+                }
+            }
+            return summary
+        }
+        if let array = root as? [Any] {
+            let firstKeys = array.first.flatMap { keys($0) } ?? "нет полей"
+            return "Массив JSON (\(array.count)); первый элемент: \(firstKeys)"
+        }
+        return "Корень JSON: \(type(of: root))"
     }
 
     private static func profile(fromJSON object: [String: Any]) -> VlessProfile? {

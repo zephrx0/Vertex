@@ -91,7 +91,7 @@ class SubscriptionViewController: UIViewController {
         spinner.startAnimating()
         var request = URLRequest(url: url)
         request.timeoutInterval = 25
-        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3"
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4"
         request.setValue("Vertex/iOS (\(appVersion); language ru_RU)", forHTTPHeaderField: "User-Agent")
         request.setValue("text/plain, application/yaml, text/yaml, application/json, */*",
                          forHTTPHeaderField: "Accept")
@@ -125,7 +125,9 @@ class SubscriptionViewController: UIViewController {
                     let contentType = (response as? HTTPURLResponse)?.allHeaderFields.first(where: {
                         String(describing: $0.key).caseInsensitiveCompare("Content-Type") == .orderedSame
                     }).map { String(describing: $0.value) } ?? "неизвестный формат"
-                    strongSelf.alert("Подписка ответила в формате \(contentType), но профили VLESS не найдены")
+                    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4"
+                    let outline = VlessProfile.jsonSubscriptionOutline(body).map { "\n\($0)" } ?? ""
+                    strongSelf.alert("Vertex \(appVersion): ответ \(contentType), профили VLESS не найдены.\(outline)")
                     return
                 }
                 var added = 0
