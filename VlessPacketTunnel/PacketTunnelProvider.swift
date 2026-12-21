@@ -35,7 +35,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         resetTraffic()
         writeStats()
 
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: profile.address)
+        // This is a local packet-flow proxy, not a remote IP tunnel. Network
+        // Extension requires an IP literal here; profile.address may be DNS.
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         let ipv4 = NEIPv4Settings(addresses: ["198.18.0.2"], subnetMasks: ["255.255.255.0"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
         settings.ipv4Settings = ipv4

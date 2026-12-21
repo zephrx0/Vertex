@@ -91,10 +91,10 @@ class SubscriptionViewController: UIViewController {
         spinner.startAnimating()
         var request = URLRequest(url: url)
         request.timeoutInterval = 25
-        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5"
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.7"
         // Subscription panels choose their payload format from User-Agent.
         // Happ-compatible Xray subscriptions contain the JSON outbounds parsed below.
-        request.setValue("Happ/4.7.0/iOS", forHTTPHeaderField: "User-Agent")
+        request.setValue("Happ/6.6.0/ios", forHTTPHeaderField: "User-Agent")
         request.setValue("text/plain, application/yaml, text/yaml, application/json, */*",
                          forHTTPHeaderField: "Accept")
         if ServerStore.shared.sendsHWID {
@@ -127,7 +127,7 @@ class SubscriptionViewController: UIViewController {
                     let contentType = (response as? HTTPURLResponse)?.allHeaderFields.first(where: {
                         String(describing: $0.key).caseInsensitiveCompare("Content-Type") == .orderedSame
                     }).map { String(describing: $0.value) } ?? "неизвестный формат"
-                    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5"
+                    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.7"
                     let outline = VlessProfile.jsonSubscriptionOutline(body).map { "\n\($0)" } ?? ""
                     strongSelf.alert("Vertex \(appVersion): ответ \(contentType), профили VLESS не найдены.\(outline)")
                     return
