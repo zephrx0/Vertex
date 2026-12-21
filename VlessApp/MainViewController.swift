@@ -24,13 +24,17 @@ class MainViewController: UIViewController {
     private var pingTimeout: DispatchWorkItem?
     private var pingIdentifier = 0
     private var pingStartedAt: TimeInterval = 0
+    private var pendingStartAt: TimeInterval?
+    private var manualStopPending = false
+    private var lastObservedVPNState: VPNManager.State = .off
 
     // MARK: - Жизненный цикл
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = colorBg
-        title = "Vertex"
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        title = appVersion.isEmpty ? "Vertex" : "Vertex \(appVersion)"
         setupHeader()
         setupTable()
         setupBarButtons()
@@ -57,6 +61,7 @@ class MainViewController: UIViewController {
         reloadServers()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.updateTraffic()
+            self?.updateConnectionStatus()
         }
     }
 
@@ -93,8 +98,8 @@ class MainViewController: UIViewController {
         view.backgroundColor = colorBg
         let compactScreen = UIScreen.main.bounds.height <= 568
         statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 1
-        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.numberOfLines = 2
+        statusLabel.lineBreakMode = .byWordWrapping
         statusLabel.textColor = colorText
         statusLabel.font = UIFont.systemFont(ofSize: compactScreen ? 14 : 16, weight: .medium)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -203,6 +208,11 @@ class MainViewController: UIViewController {
     }
 
     private func updateUI() {
+        updateConnectionStatus()
+        tableView.reloadData()
+    }
+
+    private func updateConnectionStatus() {
         let state = VPNManager.shared.status
         switch state {
         case .connected:
@@ -210,6 +220,7 @@ class MainViewController: UIViewController {
             statusLabel.text = "Подключено · \(serverName)"
             connectButton.setTitle("Отключить", for: .normal)
             connectButton.backgroundColor = UIColor(red: 1, green: 59/255, blue: 48/255, alpha: 1)
+            pendingStartAt = nil
         case .connecting:
             statusLabel.text = "Подключение…"
             connectButton.setTitle("Подключение…", for: .normal)
@@ -218,14 +229,38 @@ class MainViewController: UIViewController {
             if let issue = ServerStore.shared.lastTunnelIssue {
                 statusLabel.text = issue
             } else {
-                statusLabel.text = servers.isEmpty ? "Добавьте сервер или подписку" : "Отключено"
+                statusLabel.text = servers.isEmpty ? "Добавьте сервер или подписку" : stoppedStatusText()
             }
             connectButton.setTitle("Подключить", for: .normal)
             connectButton.backgroundColor = servers.isEmpty ? UIColor.gray : colorAccent
         }
         connectButton.isEnabled = state != .off || !servers.isEmpty
         pingButton.isEnabled = ServerStore.shared.selected != nil
-        tableView.reloadData()
+
+        if state == .off {
+            if manualStopPending {
+                manualStopPending = false
+                pendingStartAt = nil
+            } else if lastObservedVPNState == .connected ||
+                        (pendingStartAt.map { ProcessInfo.processInfo.systemUptime - $0 >= 2.0 } ?? false) {
+                pendingStartAt = nil
+                let message = ServerStore.shared.lastTunnelIssue ?? stoppedStatusText()
+                showAlert(title: "VPN остановился", message: message)
+            }
+        }
+        lastObservedVPNState = state
+    }
+
+    private func stoppedStatusText() -> String {
+        switch ServerStore.shared.lastTunnelPhase ?? "" {
+        case "request", "request-sent": return "Запуск VPN запрошен, ответа от расширения нет"
+        case "provider-started": return "Расширение VPN завершилось при запуске"
+        case "network-settings": return "Расширение остановилось при настройке сети"
+        case "xray-start": return "Расширение остановилось при запуске Xray"
+        case "tun-stack-start": return "Расширение остановилось при запуске сетевого стека"
+        case "running": return "Расширение VPN завершилось без сообщения об ошибке"
+        default: return "Отключено"
+        }
     }
 
     private func updateTraffic() {
@@ -243,6 +278,8 @@ class MainViewController: UIViewController {
 
     @objc private func toggleVPN() {
         if VPNManager.shared.status != .off {
+            manualStopPending = true
+            pendingStartAt = nil
             VPNManager.shared.disconnect()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.updateUI() }
             return
@@ -251,12 +288,17 @@ class MainViewController: UIViewController {
             showAlert(title: "Нет сервера", message: "Сначала добавьте и выберите сервер")
             return
         }
+        manualStopPending = false
+        pendingStartAt = nil
         connectButton.isEnabled = false
         VPNManager.shared.connect { [weak self] error in
             DispatchQueue.main.async {
                 self?.connectButton.isEnabled = true
                 if let error = error {
+                    self?.pendingStartAt = nil
                     self?.showAlert(title: "Ошибка", message: error.localizedDescription)
+                } else if VPNManager.shared.status != .connected {
+                    self?.pendingStartAt = ProcessInfo.processInfo.systemUptime
                 }
                 self?.updateUI()
             }

@@ -67,6 +67,25 @@ final class ServerStore {
         defaults?.string(forKey: "tun.last.issue")
     }
 
+    var lastTunnelPhase: String? {
+        defaults?.string(forKey: "tun.last.phase")
+    }
+
+    func beginTunnelAttempt() {
+        defaults?.removeObject(forKey: "tun.last.issue")
+        setTunnelPhase("request")
+    }
+
+    func setTunnelPhase(_ phase: String) {
+        defaults?.set(phase, forKey: "tun.last.phase")
+        defaults?.synchronize()
+    }
+
+    func recordTunnelIssue(_ message: String, phase: String = "failed") {
+        defaults?.set(message, forKey: "tun.last.issue")
+        setTunnelPhase(phase)
+    }
+
     func clearTunnelIssue() {
         defaults?.removeObject(forKey: "tun.last.issue")
     }

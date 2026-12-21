@@ -17,7 +17,7 @@ final class VPNManager {
     var status: State {
         switch manager?.connection.status ?? .invalid {
         case .connected: return .connected
-        case .connecting, .reasserting: return .connecting
+        case .connecting, .reasserting, .disconnecting: return .connecting
         default: return .off
         }
     }
@@ -73,18 +73,23 @@ final class VPNManager {
     }
 
     func connect(completion: @escaping (Error?) -> Void) {
-        ServerStore.shared.clearTunnelIssue()
+        ServerStore.shared.beginTunnelAttempt()
         prepare { [weak self] error in
-            if let error = error { completion(error); return }
+            if let error = error {
+                ServerStore.shared.recordTunnelIssue(error.localizedDescription, phase: "profile")
+                completion(error); return
+            }
             guard let strongSelf = self, let session = strongSelf.session else {
                 completion(NSError(domain: "Vless", code: 10,
                                    userInfo: [NSLocalizedDescriptionKey: "Не удалось создать VPN-профиль"]))
                 return
             }
             do {
+                ServerStore.shared.setTunnelPhase("request-sent")
                 try session.startVPNTunnel()
                 completion(nil)
             } catch {
+                ServerStore.shared.recordTunnelIssue(error.localizedDescription, phase: "start-rejected")
                 completion(error)
             }
         }

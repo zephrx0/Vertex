@@ -65,10 +65,10 @@ jobs:
           mkdir -p build/Payload
           cp -R "build/sym/Release-iphoneos/VlessApp.app" build/Payload/
           cd build
-          zip -qry vless-ios12-fakesigned.ipa Payload
+          zip -qry vertex_v1.8.ipa Payload
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vless-ios12-fakesigned-ipa
-          path: build/vless-ios12-fakesigned.ipa
+          name: vertex-1.8-ipa
+          path: build/vertex_v1.8.ipa

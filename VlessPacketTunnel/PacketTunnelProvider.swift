@@ -26,7 +26,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         xrayStarted = false
         tunStarted = false
         UserDefaults(suiteName: ServerStore.groupName)?.removeObject(forKey: "tun.last.issue")
+        ServerStore.shared.setTunnelPhase("provider-started")
         guard let profile = ServerStore.shared.selected else {
+            recordTunnelIssue("No selected VLESS profile", phase: "profile-missing")
             completionHandler(NSError(domain: "Vless", code: 1,
                                       userInfo: [NSLocalizedDescriptionKey: "Профиль не выбран — добавьте сервер в приложении"]))
             return
@@ -37,6 +39,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
         // This is a local packet-flow proxy, not a remote IP tunnel. Network
         // Extension requires an IP literal here; profile.address may be DNS.
+        ServerStore.shared.setTunnelPhase("network-settings")
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         let ipv4 = NEIPv4Settings(addresses: ["198.18.0.2"], subnetMasks: ["255.255.255.0"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
@@ -55,25 +58,27 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         setTunnelNetworkSettings(settings) { [weak self] error in
             guard let strongSelf = self else { return }
             if let error = error {
-                strongSelf.recordTunnelIssue(error.localizedDescription)
+                strongSelf.recordTunnelIssue(error.localizedDescription, phase: "settings-failed")
                 completionHandler(error)
                 return
             }
 
             // 1. Ядро Xray: локальный SOCKS5 на 127.0.0.1:10808 с VLESS-outbound.
+            ServerStore.shared.setTunnelPhase("xray-start")
             do {
                 var startError: NSError?
                 VlesscoreXrayStart(PacketTunnelProvider.xrayConfig(for: profile), &startError)
                 if let startError = startError { throw startError }
                 strongSelf.xrayStarted = true
             } catch {
-                strongSelf.recordTunnelIssue(error.localizedDescription)
+                strongSelf.recordTunnelIssue(error.localizedDescription, phase: "xray-failed")
                 completionHandler(error); return
             }
 
             // 2. TCP/IP-стек (lwIP) без файлового дескриптора TUN:
             //    исходящие пакеты уходят в packetFlow через FlowPacketSink,
             //    входящие подаются из readPackets в TunInput.
+            ServerStore.shared.setTunnelPhase("tun-stack-start")
             do {
                 weak var weakProvider = strongSelf
                 let sink = FlowPacketSink(onBytes: { count in
@@ -89,13 +94,14 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                     VlesscoreXrayStop(&stopError)
                     strongSelf.xrayStarted = false
                 }
-                strongSelf.recordTunnelIssue(error.localizedDescription)
+                strongSelf.recordTunnelIssue(error.localizedDescription, phase: "tun-stack-failed")
                 completionHandler(error); return
             }
 
             strongSelf.startPump()
             strongSelf.startStats()
             strongSelf.startMemoryPressureMonitor()
+            ServerStore.shared.setTunnelPhase("running")
             completionHandler(nil)
         }
     }
@@ -142,14 +148,16 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         writeStats()
         if reason == .userInitiated {
             UserDefaults(suiteName: ServerStore.groupName)?.removeObject(forKey: "tun.last.issue")
+            ServerStore.shared.setTunnelPhase("idle")
         } else {
-            recordTunnelIssue("VPN остановлен системой (код \(reason.rawValue))")
+            recordTunnelIssue("VPN остановлен системой (код \(reason.rawValue))",
+                              phase: "provider-stopped-\(reason.rawValue)")
         }
         completionHandler()
     }
 
-    private func recordTunnelIssue(_ message: String) {
-        UserDefaults(suiteName: ServerStore.groupName)?.set(message, forKey: "tun.last.issue")
+    private func recordTunnelIssue(_ message: String, phase: String = "failed") {
+        ServerStore.shared.recordTunnelIssue(message, phase: phase)
     }
 
     // MARK: - Трафик
