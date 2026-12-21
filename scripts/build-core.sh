@@ -4,10 +4,12 @@
 set -euo pipefail
 
 IOS_MIN=12.0
-OUT_DIR="$(dirname "$0")/../XrayFramework"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+OUT_DIR="$ROOT_DIR/XrayFramework"
 
 echo "== 1/3 Подготавливаем модуль ядра =="
-cd "$(dirname "$0")/../core-go"
+cd "$ROOT_DIR/core-go"
 GO111MODULE=on go mod tidy   # подтянет xray-core 1.8.24 и go-tun2socks 1.16.11 (+ indirect)
 
 echo "== 2/3 Устанавливаем gomobile =="
