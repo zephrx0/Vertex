@@ -91,7 +91,7 @@ class SubscriptionViewController: UIViewController {
         spinner.startAnimating()
         var request = URLRequest(url: url)
         request.timeoutInterval = 25
-        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2"
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3"
         request.setValue("Vertex/iOS (\(appVersion); language ru_RU)", forHTTPHeaderField: "User-Agent")
         request.setValue("text/plain, application/yaml, text/yaml, application/json, */*",
                          forHTTPHeaderField: "Accept")

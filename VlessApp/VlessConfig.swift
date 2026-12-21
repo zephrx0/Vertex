@@ -224,7 +224,7 @@ extension VlessProfile {
         let security = publicKey != nil ? "reality" : (tlsEnabled ? "tls" : (declaredSecurity ?? "none"))
         let sni = first(["servername", "server-name", "sni", "tls.server-name", "tls.server_name",
                          "tls.servername", "tlsSettings.serverName", "realitySettings.serverName"])
-        let fingerprint = first(["client-fingerprint", "fingerprint", "tls.fingerprint",
+        let fingerprint = first(["client-fingerprint", "fingerprint", "tls.fingerprint", "tls.utls.fingerprint",
                                  "realitySettings.fingerprint", "fp"])
         let shortId = first(["reality-opts.short-id", "reality-opts.short_id",
                              "tls.reality.short-id", "tls.reality.short_id",
@@ -254,11 +254,14 @@ extension VlessProfile {
         guard let data = text.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { return [] }
         if let array = root as? [[String: Any]] {
-            return array.compactMap { profile(fromJSON: $0) }
+            return array.flatMap { object -> [VlessProfile] in
+                if let profile = profile(fromJSON: object) { return [profile] }
+                return profiles(fromJSONConfig: object)
+            }
         }
         guard let dictionary = root as? [String: Any] else { return [] }
         if let outbounds = dictionary["outbounds"] as? [[String: Any]] {
-            return outbounds.compactMap { profile(fromXrayOutbound: $0) }
+            return profiles(fromOutbounds: outbounds, configName: dictionary["remarks"] as? String)
         }
         if let proxies = dictionary["proxies"] as? [[String: Any]] {
             return proxies.compactMap { profile(fromJSON: $0) }
@@ -266,8 +269,23 @@ extension VlessProfile {
         if let servers = dictionary["servers"] as? [[String: Any]] {
             return servers.compactMap { profile(fromJSON: $0) }
         }
+        if let xrayOutbound = profile(fromXrayOutbound: dictionary) { return [xrayOutbound] }
         if let single = profile(fromJSON: dictionary) { return [single] }
         return []
+    }
+
+    private static func profiles(fromJSONConfig object: [String: Any]) -> [VlessProfile] {
+        guard let outbounds = object["outbounds"] as? [[String: Any]] else { return [] }
+        return profiles(fromOutbounds: outbounds, configName: object["remarks"] as? String)
+    }
+
+    private static func profiles(fromOutbounds outbounds: [[String: Any]],
+                                 configName: String?) -> [VlessProfile] {
+        let xrayProfiles = outbounds.compactMap {
+            profile(fromXrayOutbound: $0, fallbackName: configName)
+        }
+        if !xrayProfiles.isEmpty { return xrayProfiles }
+        return outbounds.compactMap { profile(fromJSON: $0) }
     }
 
     private static func profile(fromJSON object: [String: Any]) -> VlessProfile? {
@@ -275,17 +293,24 @@ extension VlessProfile {
         flattenJSON(object, prefix: "", into: &values)
         if let type = object["type"] as? String { values["type"] = type }
         if let protocolName = object["protocol"] as? String { values["protocol"] = protocolName }
+        if values["name"] == nil, let tag = object["tag"] as? String { values["name"] = tag }
         return profile(from: values)
     }
 
-    private static func profile(fromXrayOutbound object: [String: Any]) -> VlessProfile? {
+    private static func profile(fromXrayOutbound object: [String: Any],
+                                fallbackName: String? = nil) -> VlessProfile? {
         guard (object["protocol"] as? String)?.lowercased() == "vless",
               let settings = object["settings"] as? [String: Any],
               let node = (settings["vnext"] as? [[String: Any]])?.first,
               let user = (node["users"] as? [[String: Any]])?.first else { return nil }
 
         var values: [String: String] = ["type": "vless"]
-        if let value = object["tag"] as? String { values["name"] = value }
+        if let value = object["tag"] as? String,
+           !["proxy", "out", "vless-out"].contains(value.lowercased()) {
+            values["name"] = value
+        } else if let fallbackName = fallbackName, !fallbackName.isEmpty {
+            values["name"] = fallbackName
+        }
         if let value = node["address"] as? String { values["server"] = value }
         if let value = node["port"] { values["port"] = jsonScalar(value) ?? "443" }
         if let value = user["id"] as? String { values["uuid"] = value }
