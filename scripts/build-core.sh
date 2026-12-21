@@ -20,11 +20,16 @@ cd "$ROOT_DIR/core-go"
 GO111MODULE=on go mod tidy   # подтянет xray-core 1.8.3 и go-tun2socks 1.16.11 (+ indirect)
 
 echo "== 2/3 Устанавливаем gomobile =="
+export GOBIN="$(go env GOPATH)/bin"
+export PATH="$GOBIN:$PATH"
 GO111MODULE=on go get golang.org/x/mobile@$MOBILE_VERSION
 # -linkmode=external добавляет LC_UUID, без него новые macOS не запускают бинарники Go 1.20
 GO111MODULE=on go install -ldflags=-linkmode=external golang.org/x/mobile/cmd/gomobile@$MOBILE_VERSION
 GO111MODULE=on go install -ldflags=-linkmode=external golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION
-export PATH="$PATH:$(go env GOPATH)/bin"
+test -x "$GOBIN/gomobile"
+test -x "$GOBIN/gobind"
+command -v gomobile
+command -v gobind
 gomobile init
 
 echo "== 3/3 gomobile bind =="
