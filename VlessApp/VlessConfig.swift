@@ -122,7 +122,9 @@ extension VlessProfile {
         var inProxies = false
 
         func finishCurrent() {
-            guard let values = current, let profile = profile(from: values) else { return }
+            guard let values = current else { return }
+            current = nil
+            guard let profile = profile(from: values) else { return }
             profiles.append(profile)
         }
 
