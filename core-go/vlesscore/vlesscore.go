@@ -17,6 +17,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,18 @@ import (
 	"github.com/xtls/xray-core/infra/conf/serial"
 	_ "github.com/xtls/xray-core/main/distro/all" // регистрирует все inbound/outbound
 )
+
+// iOS 12 packet-tunnel extensions have a small jetsam budget. Keep the Go
+// runtime under it and collect more often during large traffic bursts.
+func init() {
+	debug.SetMemoryLimit(10 << 20)
+	debug.SetGCPercent(50)
+}
+
+// TrimMemory releases idle Go heap pages when iOS reports memory pressure.
+func TrimMemory() {
+	debug.FreeOSMemory()
+}
 
 var (
 	mu       sync.Mutex

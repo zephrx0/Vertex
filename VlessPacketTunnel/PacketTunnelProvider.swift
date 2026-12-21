@@ -13,9 +13,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private var bytesIn: Int64 = 0
     private var bytesOut: Int64 = 0
-    // Все мутации счётчиков — через барьеры этой очереди.
-    private let statsQueue = DispatchQueue(label: "vless.stats")
+    // A lock avoids creating one queued closure per packet under Safari load.
+    private let statsLock = NSLock()
     private var statsTimer: DispatchSourceTimer?
+    private var memoryPressureSource: DispatchSourceProtocol?
 
     // MARK: - Старт туннеля
 
@@ -77,7 +78,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                     weakProvider?.addOutgoingBytes(count)
                 }, flow: strongSelf.packetFlow)
                 var startError: NSError?
-                VlesscoreTunStart(sink, "127.0.0.1:10808", 1400, 60, &startError)
+                VlesscoreTunStart(sink, "127.0.0.1:10808", 1280, 20, &startError)
                 if let startError = startError { throw startError }
                 strongSelf.tunStarted = true
             } catch {
@@ -92,6 +93,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
             strongSelf.startPump()
             strongSelf.startStats()
+            strongSelf.startMemoryPressureMonitor()
             completionHandler(nil)
         }
     }
@@ -120,6 +122,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         isStopping = true
         statsTimer?.cancel()
         statsTimer = nil
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
 
         if tunStarted {
             var stopError: NSError?
@@ -131,6 +135,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             VlesscoreXrayStop(&stopError)
         }
         xrayStarted = false
+        VlesscoreTrimMemory()
 
         writeStats()
         if reason == .userInitiated {
@@ -148,33 +153,51 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     // MARK: - Трафик
 
     func addIncomingBytes(_ count: Int64) {
-        statsQueue.async(flags: .barrier) { self.bytesIn += count }
+        statsLock.lock()
+        bytesIn += count
+        statsLock.unlock()
     }
 
     func addOutgoingBytes(_ count: Int64) {
-        statsQueue.async(flags: .barrier) { self.bytesOut += count }
+        statsLock.lock()
+        bytesOut += count
+        statsLock.unlock()
     }
 
     private func resetTraffic() {
-        statsQueue.sync(flags: .barrier) {
-            bytesIn = 0
-            bytesOut = 0
-        }
+        statsLock.lock()
+        bytesIn = 0
+        bytesOut = 0
+        statsLock.unlock()
     }
 
     private func startStats() {
-        let timer = DispatchSource.makeTimerSource(queue: statsQueue)
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in self?.writeStats() }
         timer.resume()
         statsTimer = timer
     }
 
-    /// Вызывается только из очереди statsQueue — прямой доступ к счётчикам безопасен.
     private func writeStats() {
         guard let defaults = UserDefaults(suiteName: ServerStore.groupName) else { return }
-        defaults.set(Int(bytesIn), forKey: tunBytesInKey)
-        defaults.set(Int(bytesOut), forKey: tunBytesOutKey)
+        statsLock.lock()
+        let incoming = bytesIn
+        let outgoing = bytesOut
+        statsLock.unlock()
+        defaults.set(Int(incoming), forKey: tunBytesInKey)
+        defaults.set(Int(outgoing), forKey: tunBytesOutKey)
+    }
+
+    private func startMemoryPressureMonitor() {
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: DispatchQueue.global(qos: .utility))
+        source.setEventHandler {
+            VlesscoreTrimMemory()
+        }
+        source.resume()
+        memoryPressureSource = source
     }
 
     // MARK: - Отладка
@@ -216,11 +239,17 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
         let config: [String: Any] = [
             "log": ["loglevel": "warning"],
+            "policy": ["levels": ["0": [
+                "handshake": 10,
+                "connIdle": 120,
+                "uplinkOnly": 1,
+                "downlinkOnly": 1,
+                "bufferSize": 4
+            ]]],
             "inbounds": [[
                 "tag": "socks-in", "listen": "127.0.0.1", "port": 10808,
                 "protocol": "socks",
-                "settings": ["udp": true, "auth": "noauth"],
-                "sniffing": ["enabled": true, "destOverride": ["http", "tls"]]
+                "settings": ["udp": true, "auth": "noauth"]
             ]],
             "outbounds": [[
                 "tag": "vless-out", "protocol": "vless",
@@ -255,9 +284,10 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
         guard let data = pkt, !data.isEmpty else { return }
         onBytesHandler(Int64(data.count))
         let addressFamily = (data[0] >> 4) == 6 ? AF_INET6 : AF_INET
-        writeQueue.async { [weak self] in
-            guard let strongSelf = self else { return }
-            strongSelf.flow.writePackets([data], withProtocols: [NSNumber(value: addressFamily)])
+        // Keep packet output ordered without retaining an unbounded async
+        // backlog when a browser opens many connections at once.
+        writeQueue.sync {
+            flow.writePackets([data], withProtocols: [NSNumber(value: addressFamily)])
         }
     }
 }
