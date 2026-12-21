@@ -29,6 +29,12 @@ final class DeviceSettingsViewController: UIViewController {
         titleLabel.textColor = colorText
         titleLabel.font = UIFont.systemFont(ofSize: 17, weight: .medium)
 
+        let deviceLabel = UILabel()
+        deviceLabel.text = "\(DeviceInfo.modelName) · iOS \(DeviceInfo.operatingSystemVersion)"
+        deviceLabel.textColor = .gray
+        deviceLabel.font = UIFont.systemFont(ofSize: 13)
+        deviceLabel.numberOfLines = 0
+
         hwidField.borderStyle = .roundedRect
         hwidField.textColor = colorText
         hwidField.font = UIFont(name: "Menlo", size: 12) ?? UIFont.systemFont(ofSize: 12)
@@ -65,6 +71,7 @@ final class DeviceSettingsViewController: UIViewController {
         hint.numberOfLines = 0
 
         container.addArrangedSubview(titleLabel)
+        container.addArrangedSubview(deviceLabel)
         container.addArrangedSubview(hwidField)
         container.addArrangedSubview(copyButton)
         container.addArrangedSubview(toggleRow)

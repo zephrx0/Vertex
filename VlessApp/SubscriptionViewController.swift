@@ -91,11 +91,15 @@ class SubscriptionViewController: UIViewController {
         spinner.startAnimating()
         var request = URLRequest(url: url)
         request.timeoutInterval = 25
-        request.setValue("Rabbit-Hole/iOS (1.7.3-253; language ru_RU)", forHTTPHeaderField: "User-Agent")
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2"
+        request.setValue("Vertex/iOS (\(appVersion); language ru_RU)", forHTTPHeaderField: "User-Agent")
         request.setValue("text/plain, application/yaml, text/yaml, application/json, */*",
                          forHTTPHeaderField: "Accept")
         if ServerStore.shared.sendsHWID {
             request.setValue(ServerStore.shared.hwid, forHTTPHeaderField: "X-HWID")
+            request.setValue("iOS", forHTTPHeaderField: "X-Device-OS")
+            request.setValue(DeviceInfo.operatingSystemVersion, forHTTPHeaderField: "X-Ver-OS")
+            request.setValue(DeviceInfo.modelName, forHTTPHeaderField: "X-Device-Model")
         }
 
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in

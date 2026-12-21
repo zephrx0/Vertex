@@ -30,7 +30,7 @@ class MainViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = colorBg
-        title = "VLESS"
+        title = "Vertex"
         setupHeader()
         setupTable()
         setupBarButtons()
@@ -93,13 +93,16 @@ class MainViewController: UIViewController {
         view.backgroundColor = colorBg
         let compactScreen = UIScreen.main.bounds.height <= 568
         statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 0
+        statusLabel.numberOfLines = 1
+        statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.textColor = colorText
         statusLabel.font = UIFont.systemFont(ofSize: compactScreen ? 14 : 16, weight: .medium)
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         trafficLabel.textAlignment = .center
         trafficLabel.textColor = UIColor.gray
         trafficLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        trafficLabel.translatesAutoresizingMaskIntoConstraints = false
 
         connectButton.setTitle("Подключить", for: .normal)
         connectButton.setTitleColor(.white, for: .normal)
@@ -117,6 +120,7 @@ class MainViewController: UIViewController {
         pingLabel.textColor = UIColor.gray
         pingLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         pingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        pingLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let pingRow = UIStackView(arrangedSubviews: [pingButton, pingLabel])
         pingRow.axis = .horizontal
@@ -127,10 +131,13 @@ class MainViewController: UIViewController {
         let header = UIView()
         header.translatesAutoresizingMaskIntoConstraints = false
         header.backgroundColor = colorBg
-        header.addSubview(connectButton)
-        header.addSubview(statusLabel)
-        header.addSubview(trafficLabel)
-        header.addSubview(pingRow)
+        let controlsStack = UIStackView(arrangedSubviews: [statusLabel, connectButton, pingRow, trafficLabel])
+        controlsStack.axis = .vertical
+        controlsStack.alignment = .center
+        controlsStack.distribution = .fill
+        controlsStack.spacing = 3
+        controlsStack.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(controlsStack)
 
         view.addSubview(header)
         view.addSubview(tableView)
@@ -145,22 +152,15 @@ class MainViewController: UIViewController {
             header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             header.heightAnchor.constraint(equalToConstant: compactScreen ? 168 : 180),
 
-            statusLabel.topAnchor.constraint(equalTo: header.topAnchor, constant: 10),
-            statusLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 14),
-            statusLabel.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14),
+            controlsStack.topAnchor.constraint(equalTo: header.topAnchor, constant: 8),
+            controlsStack.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
+            controlsStack.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16),
 
-            connectButton.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 7),
-            connectButton.centerXAnchor.constraint(equalTo: header.centerXAnchor),
+            statusLabel.widthAnchor.constraint(equalTo: controlsStack.widthAnchor),
             connectButton.widthAnchor.constraint(equalToConstant: 160),
             connectButton.heightAnchor.constraint(equalToConstant: 44),
-
-            pingRow.topAnchor.constraint(equalTo: connectButton.bottomAnchor, constant: 3),
-            pingRow.centerXAnchor.constraint(equalTo: header.centerXAnchor),
             pingRow.heightAnchor.constraint(equalToConstant: 28),
-
-            trafficLabel.topAnchor.constraint(equalTo: pingRow.bottomAnchor, constant: 0),
-            trafficLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
-            trafficLabel.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16),
+            trafficLabel.widthAnchor.constraint(equalTo: controlsStack.widthAnchor),
 
             tableView.topAnchor.constraint(equalTo: header.bottomAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),

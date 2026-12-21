@@ -20,6 +20,7 @@ targets:
       base:
         INFOPLIST_FILE: VlessApp/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.zephrx0.vlesslite
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: VlessApp/VlessApp.entitlements
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
         OTHER_LDFLAGS: "$(inherited) -lresolv"
