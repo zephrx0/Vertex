@@ -133,7 +133,7 @@ func TunStart(sinkArg PacketSink, proxyAddr string, mtu int, udpTimeoutSec int) 
 	timeout := time.Duration(udpTimeoutSec) * time.Second
 
 	core.RegisterTCPConnHandler(socks.NewTCPHandler(host, port))
-	core.RegisterUDPConnHandler(socks.NewUDPHandler(host, port, timeout))
+	core.RegisterUDPConnHandler(&dnsHandler{proxyAddr, socks.NewUDPHandler(host, port, timeout), make(chan struct{}, 16)})
 
 	s := sinkArg
 	core.RegisterOutputFn(func(data []byte) (int, error) {

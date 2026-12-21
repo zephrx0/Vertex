@@ -1,6 +1,6 @@
 # Vertex
 
-[![Version](https://img.shields.io/badge/version-1.9-blue)](https://github.com/zephrx0/Vertex)
+[![Version](https://img.shields.io/badge/version-2.0-blue)](https://github.com/zephrx0/Vertex)
 [![iOS](https://img.shields.io/badge/iOS-12%2B-lightgrey)](https://github.com/zephrx0/Vertex)
 [![Platform](https://img.shields.io/badge/platform-iPhone%20arm64-black)](https://github.com/zephrx0/Vertex)
 
@@ -25,8 +25,8 @@ fake-sign, не сборка для App Store и не подпись Apple Devel
 
 1. Откройте [Actions](https://github.com/zephrx0/Vertex/actions) и выберите
    успешный запуск **Build jailbreak IPA**.
-2. Скачайте artifact **`vertex-1.9-ipa`**.
-3. Установите **`vertex_v1.9.ipa`** на совместимое устройство.
+2. Скачайте artifact **`vertex-2.0-ipa`**.
+3. Установите **`vertex_v2.0.ipa`** на совместимое устройство.
 
 В приложении добавьте VLESS-профиль или подписку, выберите сервер и нажмите
 «Подключить». При первом запуске подтвердите добавление VPN-конфигурации.
@@ -41,6 +41,7 @@ NEPacketTunnelFlow → go-tun2socks / lwIP → SOCKS5 127.0.0.1:10808
 Vertex использует Xray-core 1.8.3 и go-tun2socks 1.16.11. Приложение и
 расширение обмениваются выбранным профилем через App Group. Пинг показывает
 время установки TCP-соединения с сервером; он не проверяет VLESS handshake.
+DNS-запросы через UDP/53 проксируются внутри SOCKS5 по TCP через VLESS.
 
 ## Сборка
 

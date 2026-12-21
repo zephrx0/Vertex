@@ -30,7 +30,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         guard let profile = ServerStore.shared.selected else {
             recordTunnelIssue("No selected VLESS profile", phase: "profile-missing")
             completionHandler(NSError(domain: "Vless", code: 1,
-                                      userInfo: [NSLocalizedDescriptionKey: "Профиль не выбран — добавьте сервер в приложении"]))
+                                      userInfo: [NSLocalizedDescriptionKey: "Профиль не выбран, добавьте сервер в приложении"]))
             return
         }
 
@@ -49,8 +49,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         ipv6.includedRoutes = [NEIPv6Route.default()]
         settings.ipv6Settings = ipv6
         // DNS внутри туннеля: запросы уйдут через lwIP -> SOCKS5 -> Xray (VLESS UDP).
-        let dnsSettings = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8",
-                                                  "2606:4700:4700::1111", "2001:4860:4860::8888"])
+        let dnsSettings = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8"])
         dnsSettings.matchDomains = [""]
         settings.dnsSettings = dnsSettings
         settings.mtu = NSNumber(value: 1280)
