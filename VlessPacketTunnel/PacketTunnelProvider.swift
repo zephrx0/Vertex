@@ -18,7 +18,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     // MARK: - Старт туннеля
 
-    override func startTunnel(options: [String: Any]?,
+    override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
         guard let profile = ServerStore.shared.selected else {
             completionHandler(NSError(domain: "Vless", code: 1,
@@ -43,7 +43,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
             // 1. Ядро Xray: локальный SOCKS5 на 127.0.0.1:10808 с VLESS-outbound.
             do {
-                try VlesscoreXrayStart(PacketTunnelProvider.xrayConfig(for: profile))
+                var startError: NSError?
+                VlesscoreXrayStart(PacketTunnelProvider.xrayConfig(for: profile), &startError)
+                if let startError = startError { throw startError }
                 strongSelf.xrayStarted = true
             } catch {
                 completionHandler(error); return
@@ -57,7 +59,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 let sink = FlowPacketSink(onBytes: { count in
                     weakProvider?.addOutgoingBytes(count)
                 }, flow: strongSelf.packetFlow)
-                try VlesscoreTunStart(sink, "127.0.0.1:10808", 1400, 60)
+                var startError: NSError?
+                VlesscoreTunStart(sink, "127.0.0.1:10808", 1400, 60, &startError)
+                if let startError = startError { throw startError }
                 strongSelf.tunStarted = true
             } catch {
                 completionHandler(error); return
@@ -71,7 +75,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     /// Непрерывное чтение пакетов из TUN и подача их в стек.
     private func startPump() {
-        packetFlow.readPackets { [weak self] packets in
+        packetFlow.readPackets { [weak self] packets, _ in
             guard let strongSelf = self else { return }
             if strongSelf.tunStarted && !packets.isEmpty {
                 var total = 0
@@ -92,9 +96,15 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         statsTimer?.cancel()
         statsTimer = nil
 
-        if tunStarted { try? VlesscoreTunStop() }
+        if tunStarted {
+            var stopError: NSError?
+            VlesscoreTunStop(&stopError)
+        }
         tunStarted = false
-        if xrayStarted { try? VlesscoreXrayStop() }
+        if xrayStarted {
+            var stopError: NSError?
+            VlesscoreXrayStop(&stopError)
+        }
         xrayStarted = false
 
         writeStats()
@@ -136,11 +146,11 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     // MARK: - Отладка
 
     override func handleAppMessage(_ messageData: Data,
-                                   completionHandler: @escaping (Data?) -> Void) {
+                                   completionHandler: (@Sendable (Data?) -> Void)?) {
         var info = "stopped"
         if tunStarted { info = "running" }
         else if xrayStarted { info = "xray only" }
-        completionHandler("state=\(info)".data(using: .utf8))
+        completionHandler?("state=\(info)".data(using: .utf8))
     }
 
     // MARK: - JSON-конфиг Xray под VLESS-профиль
@@ -193,7 +203,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 }
 
 /// Мост «стек lwIP -> packetFlow». Реализует сгенерированный gomobile-протокол.
-final class FlowPacketSink: NSObject, VlesscorePacketSink {
+final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
 
     private let flow: NEPacketTunnelFlow
     private let writeQueue = DispatchQueue(label: "vless.sink")
@@ -207,7 +217,7 @@ final class FlowPacketSink: NSObject, VlesscorePacketSink {
 
     /// Каждый исходящий IP-пакет из стека уходит в TUN.
     /// Вызывается из Go-горутин — сериализуем запись.
-    func writePacket(_ pkt: Data!) throws {
+    func writePacket(_ pkt: Data?) throws {
         guard let data = pkt, !data.isEmpty else { return }
         onBytesHandler(Int64(data.count))
         writeQueue.async { [weak self] in
