@@ -5,7 +5,7 @@
 [![Platform](https://img.shields.io/badge/platform-iPhone%20arm64-black)](https://github.com/zephrx0/Vertex)
 
 Компактный VLESS-клиент для iPhone на iOS 12 и новее. Интерфейс на UIKit,
-VPN работает через системное расширение Packet Tunnel. Поддерживается iPhone 5s
+VPN работает через системное расширение Packet Tunnel. Протестировано на iPhone 5s
 с iOS 12.5.x.
 
 <p align="center">
