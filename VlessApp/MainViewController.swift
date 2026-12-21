@@ -251,7 +251,7 @@ class MainViewController: UIViewController {
 
         // При активном VPN пингуем из процесса PacketTunnelExtension, чтобы не
         // замерять локальный SYN-ACK от lwIP (1–3 мс) и не гонять пинг через старый прокси.
-        if VPNManager.shared.measureServerViaTunnel(host: profile.address, port: profile.port, completion: { [weak self] ms in
+        if VPNManager.shared.measureServerViaTunnel(host: VlessProfile.cleanHost(profile.address), port: profile.port, completion: { [weak self] ms in
             if let ms = ms {
                 self?.finishPing(identifier: identifier, result: "\(ms) мс")
             } else {
@@ -262,7 +262,7 @@ class MainViewController: UIViewController {
             return
         }
 
-        let connection = NWConnection(host: NWEndpoint.Host(profile.address), port: port, using: .tcp)
+        let connection = NWConnection(host: NWEndpoint.Host(VlessProfile.cleanHost(profile.address)), port: port, using: .tcp)
         pingConnection = connection
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
@@ -360,18 +360,24 @@ class MainViewController: UIViewController {
             return
         }
 
-        let candidates = text.components(separatedBy: CharacterSet.whitespacesAndNewlines)
+        let profiles = VlessProfile.parseSubscription(trimmed)
         var imported = 0
-        for candidate in candidates where candidate.lowercased().hasPrefix("vless://") {
-            if let profile = VlessParser.parse(candidate), ServerStore.shared.add(profile) {
+        var duplicates = 0
+        for profile in profiles {
+            if ServerStore.shared.add(profile) {
                 imported += 1
+            } else {
+                duplicates += 1
             }
         }
         reloadServers()
         if imported > 0 {
-            showAlert(title: "Готово", message: "Импортировано серверов: \(imported)")
+            let suffix = duplicates > 0 ? " (дубликатов пропущено: \(duplicates))" : ""
+            showAlert(title: "Готово", message: "Импортировано серверов: \(imported)\(suffix)")
+        } else if duplicates > 0 {
+            showAlert(title: "Уже добавлен", message: "Такой сервер уже есть в списке")
         } else {
-            showAlert(title: "Некорректная ссылка", message: "Ожидается vless://…")
+            showAlert(title: "Некорректная ссылка", message: "Ожидается vless://, подписка или конфиг")
         }
     }
 

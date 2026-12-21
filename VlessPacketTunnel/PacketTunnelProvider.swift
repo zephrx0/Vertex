@@ -14,7 +14,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private var bytesIn: Int64 = 0
     private var bytesOut: Int64 = 0
-    // A lock avoids creating one queued closure per packet under Safari load.
+    private var lastWrittenIn: Int64 = -1
+    private var lastWrittenOut: Int64 = -1
     private let statsLock = NSLock()
     private var statsTimer: DispatchSourceTimer?
     private var memoryPressureSource: DispatchSourceProtocol?
@@ -26,6 +27,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         isStopping = false
         xrayStarted = false
         tunStarted = false
+        packetSink = nil
         UserDefaults(suiteName: ServerStore.groupName)?.removeObject(forKey: "tun.last.issue")
         ServerStore.shared.setTunnelPhase("provider-started")
         guard let profile = ServerStore.shared.selected else {
@@ -36,10 +38,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
 
         resetTraffic()
-        writeStats()
+        writeStats(force: true)
 
-        // This is a local packet-flow proxy, not a remote IP tunnel. Network
-        // Extension requires an IP literal here; profile.address may be DNS.
         ServerStore.shared.setTunnelPhase("network-settings")
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         let ipv4 = NEIPv4Settings(addresses: ["198.18.0.2"], subnetMasks: ["255.255.255.0"])
@@ -49,12 +49,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                                   networkPrefixLengths: [NSNumber(value: 64)])
         ipv6.includedRoutes = [NEIPv6Route.default()]
         settings.ipv6Settings = ipv6
-        // DNS внутри туннеля: запросы уйдут через lwIP -> SOCKS5 -> Xray.
         let dnsSettings = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8"])
         dnsSettings.matchDomains = [""]
         settings.dnsSettings = dnsSettings
-        // ВАЖНО: lwIP в go-tun2socks работает с MTU 1500 (TCP MSS 1460).
-        // При MTU 1280 на utun крупные входящие пакеты (TLS сертификаты, видео) молча дропались.
+        // lwIP внутри go-tun2socks работает с MTU 1500 (TCP MSS 1460).
         settings.mtu = NSNumber(value: 1500)
 
         setTunnelNetworkSettings(settings) { [weak self] error in
@@ -65,7 +63,6 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
 
-            // 1. Ядро Xray: локальный SOCKS5 на 127.0.0.1:10808 с VLESS-outbound.
             ServerStore.shared.setTunnelPhase("xray-start")
             do {
                 let cfg = try PacketTunnelProvider.xrayConfig(for: profile)
@@ -75,12 +72,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 strongSelf.xrayStarted = true
             } catch {
                 strongSelf.recordTunnelIssue(error.localizedDescription, phase: "xray-failed")
-                completionHandler(error); return
+                completionHandler(error)
+                return
             }
 
-            // 2. TCP/IP-стек (lwIP) без файлового дескриптора TUN:
-            //    исходящие пакеты уходят в packetFlow через FlowPacketSink,
-            //    входящие подаются из readPackets в TunInput.
             ServerStore.shared.setTunnelPhase("tun-stack-start")
             do {
                 weak var weakProvider = strongSelf
@@ -101,7 +96,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                     strongSelf.xrayStarted = false
                 }
                 strongSelf.recordTunnelIssue(error.localizedDescription, phase: "tun-stack-failed")
-                completionHandler(error); return
+                completionHandler(error)
+                return
             }
 
             strongSelf.startPump()
@@ -112,8 +108,6 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// Непрерывное чтение пакетов из TUN и подача их в стек.
-    /// autoreleasepool критичен на iPhone 5s (1 ГБ ОЗУ), чтобы временные NSData не копились при бурстах.
     private func startPump() {
         guard !isStopping else { return }
         packetFlow.readPackets { [weak self] packets, _ in
@@ -121,11 +115,13 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             if strongSelf.tunStarted && !packets.isEmpty {
                 autoreleasepool {
                     var total = 0
-                    for packet in packets {
+                    for packet in packets where !packet.isEmpty {
                         total += packet.count
                         VlesscoreTunInput(packet)
                     }
-                    strongSelf.addIncomingBytes(Int64(total))
+                    if total > 0 {
+                        strongSelf.addIncomingBytes(Int64(total))
+                    }
                 }
             }
             strongSelf.startPump()
@@ -156,7 +152,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         xrayStarted = false
         VlesscoreTrimMemory()
 
-        writeStats()
+        writeStats(force: true)
         if reason == .userInitiated {
             UserDefaults(suiteName: ServerStore.groupName)?.removeObject(forKey: "tun.last.issue")
             ServerStore.shared.setTunnelPhase("idle")
@@ -171,7 +167,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         ServerStore.shared.recordTunnelIssue(message, phase: phase)
     }
 
-    // MARK: - Трафик (64-битные счётчики без переполнения на 2 ГБ)
+    // MARK: - Трафик
 
     func addIncomingBytes(_ count: Int64) {
         statsLock.lock()
@@ -189,28 +185,38 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         statsLock.lock()
         bytesIn = 0
         bytesOut = 0
+        lastWrittenIn = -1
+        lastWrittenOut = -1
         statsLock.unlock()
     }
 
     private func startStats() {
+        statsTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         timer.schedule(deadline: .now() + 1, repeating: 1.5, leeway: .milliseconds(300))
-        timer.setEventHandler { [weak self] in self?.writeStats() }
+        timer.setEventHandler { [weak self] in self?.writeStats(force: false) }
         timer.resume()
         statsTimer = timer
     }
 
-    private func writeStats() {
-        guard let defaults = UserDefaults(suiteName: ServerStore.groupName) else { return }
+    private func writeStats(force: Bool = false) {
         statsLock.lock()
         let incoming = bytesIn
         let outgoing = bytesOut
+        let changed = force || incoming != lastWrittenIn || outgoing != lastWrittenOut
+        if changed {
+            lastWrittenIn = incoming
+            lastWrittenOut = outgoing
+        }
         statsLock.unlock()
+
+        guard changed, let defaults = UserDefaults(suiteName: ServerStore.groupName) else { return }
         defaults.set(NSNumber(value: incoming), forKey: tunBytesInKey)
         defaults.set(NSNumber(value: outgoing), forKey: tunBytesOutKey)
     }
 
     private func startMemoryPressureMonitor() {
+        memoryPressureSource?.cancel()
         let source = DispatchSource.makeMemoryPressureSource(
             eventMask: [.warning, .critical],
             queue: DispatchQueue.global(qos: .utility))
@@ -221,26 +227,32 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         memoryPressureSource = source
     }
 
-    // MARK: - IPC с приложением (реальный пинг в обход utun и диагностика)
+    // MARK: - IPC с приложением (прямой TCP-пинг из процесса расширения без заворота в utun)
 
+    #if compiler(>=5.5)
     override func handleAppMessage(_ messageData: Data,
+                                   completionHandler: (@Sendable (Data?) -> Void)?) {
+        processAppMessage(messageData, completionHandler: completionHandler)
+    }
+    #else
+    override func handleAppMessage(_ messageData: Data,
+                                   completionHandler: ((Data?) -> Void)?) {
+        processAppMessage(messageData, completionHandler: completionHandler)
+    }
+    #endif
+
+    private func processAppMessage(_ messageData: Data,
                                    completionHandler: ((Data?) -> Void)?) {
         let request = String(data: messageData, encoding: .utf8) ?? ""
         if request.hasPrefix("ping:") {
-            // Формат: "ping:<port>:<host>"
             let rest = String(request.dropFirst("ping:".count))
             if let colon = rest.firstIndex(of: ":"),
                let port = Int(rest[..<colon]) {
                 let host = String(rest[rest.index(after: colon)...])
                 DispatchQueue.global(qos: .utility).async {
-                    var err: NSError?
-                    var ms: Int64 = -1
-                    let success = VlesscoreMeasureTCPConnect(host, port, 4000, &ms, &err)
-                    if !success || err != nil || ms < 0 {
-                        completionHandler?("err".data(using: .utf8))
-                    } else {
-                        completionHandler?("ok:\(ms)".data(using: .utf8))
-                    }
+                    let ms = VlesscoreMeasureDial(host, port, 4000)
+                    let reply = ms >= 0 ? "ok:\(ms)" : "err"
+                    completionHandler?(reply.data(using: .utf8))
                 }
                 return
             }
@@ -254,40 +266,104 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     // MARK: - JSON-конфиг Xray под VLESS-профиль
 
-    static func xrayConfig(for p: VlessProfile) throws -> String {
-        var stream: [String: Any] = ["network": p.network, "security": p.security]
-        if p.network == "ws" {
-            stream["wsSettings"] = ["path": p.path ?? "/",
-                                    "headers": ["Host": p.sni ?? p.address]]
-        } else if p.network == "grpc" {
-            stream["grpcSettings"] = ["serviceName": p.path ?? ""]
+    private static func isIPAddress(_ host: String) -> Bool {
+        var ipv4 = in_addr()
+        var ipv6 = in6_addr()
+        return host.withCString { cstr in
+            inet_pton(AF_INET, cstr, &ipv4) == 1 || inet_pton(AF_INET6, cstr, &ipv6) == 1
         }
+    }
+
+    static func xrayConfig(for p: VlessProfile) throws -> String {
+        let cleanAddress = VlessProfile.cleanHost(p.address)
+        let effectiveSNI: String = {
+            if let sni = p.sni?.trimmingCharacters(in: .whitespacesAndNewlines), !sni.isEmpty {
+                return sni
+            }
+            return isIPAddress(cleanAddress) ? "" : cleanAddress
+        }()
+
+        let netType = (p.network == "h2") ? "http" : p.network
+        var stream: [String: Any] = ["network": netType, "security": p.security]
+
+        if netType == "ws" {
+            let wsHost = p.hostHeader ?? p.sni ?? cleanAddress
+            stream["wsSettings"] = [
+                "path": (p.path?.isEmpty == false) ? p.path! : "/",
+                "headers": ["Host": wsHost]
+            ] as [String: Any]
+        } else if netType == "grpc" {
+            stream["grpcSettings"] = ["serviceName": p.path ?? ""] as [String: Any]
+        } else if netType == "http" {
+            var httpSettings: [String: Any] = ["path": (p.path?.isEmpty == false) ? p.path! : "/"]
+            if let hHost = p.hostHeader ?? p.sni ?? (isIPAddress(cleanAddress) ? nil : cleanAddress),
+               !hHost.isEmpty {
+                httpSettings["host"] = hHost
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+            }
+            stream["httpSettings"] = httpSettings
+        } else if netType == "tcp", p.headerType?.lowercased() == "http" {
+            let httpHost = p.hostHeader ?? p.sni ?? cleanAddress
+            let reqPath = (p.path?.isEmpty == false) ? p.path! : "/"
+            stream["tcpSettings"] = [
+                "header": [
+                    "type": "http",
+                    "request": [
+                        "path": [reqPath],
+                        "headers": ["Host": [httpHost]]
+                    ]
+                ]
+            ] as [String: Any]
+        }
+
         if p.security == "reality" {
-            stream["realitySettings"] = [
-                "serverName": p.sni ?? "",
-                "fingerprint": p.fingerprint ?? "chrome",
+            var reality: [String: Any] = [
+                "serverName": effectiveSNI,
+                "fingerprint": (p.fingerprint?.isEmpty == false) ? p.fingerprint! : "chrome",
                 "publicKey": p.publicKey ?? "",
                 "shortId": p.shortId ?? ""
-            ] as [String: Any]
+            ]
+            if let spx = p.spx, !spx.isEmpty {
+                reality["spiderX"] = spx
+            }
+            stream["realitySettings"] = reality
         } else if p.security == "tls" {
             var tlsSettings: [String: Any] = [
-                "serverName": p.sni ?? p.address,
                 "allowInsecure": p.allowInsecure
             ]
+            if !effectiveSNI.isEmpty {
+                tlsSettings["serverName"] = effectiveSNI
+            }
             if let fp = p.fingerprint, !fp.isEmpty {
                 tlsSettings["fingerprint"] = fp
+            }
+            if let alpn = p.alpn, !alpn.isEmpty {
+                let list = alpn
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                if !list.isEmpty {
+                    tlsSettings["alpn"] = list
+                }
             }
             stream["tlsSettings"] = tlsSettings
         }
 
-        // Vision имеет смысл только для TLS/Reality поверх TCP
-        let flow = p.flow ?? ((p.security == "reality" && p.network == "tcp") ? "xtls-rprx-vision" : "")
+        let flow: String = {
+            if let explicit = p.flow, !explicit.isEmpty { return explicit }
+            if p.security == "reality" && netType == "tcp" && p.headerType?.lowercased() != "http" {
+                return "xtls-rprx-vision"
+            }
+            return ""
+        }()
 
         let config: [String: Any] = [
             "log": ["loglevel": "warning"],
             "policy": ["levels": ["0": [
                 "handshake": 10,
-                "connIdle": 120,
+                "connIdle": 90,
                 "uplinkOnly": 1,
                 "downlinkOnly": 1,
                 "bufferSize": 4
@@ -300,8 +376,12 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             "outbounds": [[
                 "tag": "vless-out", "protocol": "vless",
                 "settings": ["vnext": [[
-                    "address": p.address, "port": p.port,
-                    "users": [["id": p.normalizedUUID, "encryption": p.encryption, "flow": flow]]
+                    "address": cleanAddress, "port": p.port,
+                    "users": [[
+                        "id": p.normalizedUUID,
+                        "encryption": p.encryption.isEmpty ? "none" : p.encryption,
+                        "flow": flow
+                    ]]
                 ]]],
                 "streamSettings": stream
             ]]
@@ -315,7 +395,6 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 }
 
-/// Мост «стек lwIP -> packetFlow» с пакетным (batched) сливом без синхронной блокировки Go-потоков.
 final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
 
     private let flow: NEPacketTunnelFlow
@@ -343,14 +422,15 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
         lock.unlock()
     }
 
-    /// Вызывается из Go-горутин. Складывает пакет в ограниченный буфер и планирует
-    /// асинхронный batch-слив в writePackets — без writeQueue.sync на каждый пакет и без дедлоков.
     func writePacket(_ pkt: Data?) throws {
         guard let data = pkt, !data.isEmpty else { return }
-        onBytesHandler(Int64(data.count))
-        let proto = NSNumber(value: (data[0] >> 4) == 6 ? AF_INET6 : AF_INET)
-        // Копируем из Go-буфера в управляемую Swift Data.
-        let packet = Data(data)
+        let packet: Data = data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return Data() }
+            return Data(bytes: base, count: rawBuf.count)
+        }
+        guard !packet.isEmpty else { return }
+        onBytesHandler(Int64(packet.count))
+        let proto = NSNumber(value: (packet[0] >> 4) == 6 ? AF_INET6 : AF_INET)
 
         var immediatePackets: [Data]?
         var immediateProtocols: [NSNumber]?
@@ -375,10 +455,9 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
         lock.unlock()
 
         if let pkts = immediatePackets, let protos = immediateProtocols {
-            flushQueue.async { [weak self] () -> Void in
-                autoreleasepool { () -> Void in
-                    guard let self = self else { return }
-                    _ = self.flow.writePackets(pkts, withProtocols: protos)
+            flushQueue.async { [weak self] in
+                autoreleasepool {
+                    self?.flow.writePackets(pkts, withProtocols: protos)
                 }
             }
         } else if shouldSchedule {

@@ -6,17 +6,15 @@
 //	TunStart(sink, proxyAddr, mtu, udpTimeoutSec)   — userspace TCP/IP-стек (lwIP) -> SOCKS5
 //	TunInput(pkt)                                   — IP-пакет из TUN внутрь стека
 //	TunStop()                                       — остановка стека
-//	MeasureTCPConnect(host, port, timeoutMs)        — замер реального TCP-рукопожатия до сервера
+//	MeasureDial(host, port, timeoutMs)              — прямой TCP-пинг из процесса расширения
+//	YamlToJson(yamlText)                            — разбор Clash/Mihomo YAML (yaml.v3 -> JSON)
 //	PacketSink                                      — интерфейс приёмника пакетов (реализуется в Swift)
-//
-// Стек go-tun2socks работает БЕЗ файлового дескриптора TUN: пакеты приходят
-// через TunInput (из NEPacketTunnelFlow.readPackets), уходят через PacketSink
-// (в NEPacketTunnelFlow.writePackets). Приватные KVC-трюки не используются.
 package vlesscore
 
 import (
 	"errors"
 	"net"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -29,9 +27,6 @@ import (
 
 	xcore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf/serial"
-	// Keep only the handlers and transports this VLESS client can use. The full
-	// Xray distro also pulls in unrelated proxies and command services, which
-	// wastes the tiny Network Extension memory budget on iOS 12 / iPhone 5s.
 	_ "github.com/xtls/xray-core/app/dispatcher"
 	_ "github.com/xtls/xray-core/app/log"
 	_ "github.com/xtls/xray-core/app/policy"
@@ -53,14 +48,19 @@ import (
 	_ "github.com/xtls/xray-core/transport/internet/websocket"
 )
 
-// iOS 12 packet-tunnel extensions on 1 GB RAM devices (iPhone 5s / 6) have a
-// tight ~15 MB jetsam budget. Keep Go heap aggressive and bounded.
+// На iOS 12 лимит памяти (Jetsam) для PacketTunnelExtension на 1 ГБ устройствах
+// (iPhone 5s / 6) составляет ~15 МБ. Рабочий набор Xray + uTLS + lwIP занимает ~7–8 МБ:
+// при старом потолке 8 МБ и урезанном GCPercent рантайм Go 1.20 уходил в непрерывный
+// GC-трэшинг на двухъядерном A7. Лимит 12 МБ со стандартным GOGC=100 убирает лишние
+// сборки мусора в простое и включает мягкое сжатие кучи только вблизи реального потолка.
 func init() {
-	debug.SetMemoryLimit(8 << 20)
-	debug.SetGCPercent(40)
+	if runtime.GOMAXPROCS(0) > 2 {
+		runtime.GOMAXPROCS(2)
+	}
+	debug.SetMemoryLimit(12 << 20)
+	debug.SetGCPercent(100)
 }
 
-// TrimMemory releases idle Go heap pages when iOS reports memory pressure.
 func TrimMemory() {
 	debug.FreeOSMemory()
 }
@@ -70,43 +70,40 @@ var (
 	tunMu       sync.RWMutex
 	instance    *xcore.Instance
 	stack       core.LWIPStack
-	activeSink  atomic.Value // хранит sinkHolder{PacketSink}
+	activeDNS   *dnsHandler
+	activeSink  atomic.Value // sinkHolder{PacketSink}
 )
 
 type sinkHolder struct {
 	s PacketSink
 }
 
-// PacketSink получает исходящие IP-пакеты из TCP/IP-стека.
 type PacketSink interface {
 	WritePacket(pkt []byte) error
 }
 
-// MeasureTCPConnect замеряет реальное время TCP-рукопожатия (в мс) из процесса
-// PacketTunnelExtension. Сокеты расширения НЕ заворачиваются обратно в utun,
-// поэтому замер идёт напрямую до удалённого VLESS-сервера, а не в локальный lwIP.
-func MeasureTCPConnect(host string, port int, timeoutMs int) (int64, error) {
-	if host == "" || port <= 0 || port > 65535 {
-		return -1, errors.New("invalid target")
+func MeasureDial(host string, port int, timeoutMs int) int64 {
+	cleanHost := strings.Trim(strings.TrimSpace(host), "[]")
+	if cleanHost == "" || port <= 0 || port > 65535 {
+		return -1
 	}
 	if timeoutMs <= 0 {
 		timeoutMs = 4000
 	}
-	target := net.JoinHostPort(host, strconv.Itoa(port))
+	target := net.JoinHostPort(cleanHost, strconv.Itoa(port))
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", target, time.Duration(timeoutMs)*time.Millisecond)
 	if err != nil {
-		return -1, err
+		return -1
 	}
 	_ = conn.Close()
 	ms := time.Since(start).Milliseconds()
 	if ms < 1 {
 		ms = 1
 	}
-	return ms, nil
+	return ms
 }
 
-// XrayStart запускает ядро Xray с JSON-конфигом.
 func XrayStart(configJSON string) error {
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
@@ -118,10 +115,12 @@ func XrayStart(configJSON string) error {
 		return err
 	}
 	pb, err := cfg.Build()
+	cfg = nil
 	if err != nil {
 		return err
 	}
 	ins, err := xcore.New(pb)
+	pb = nil
 	if err != nil {
 		return err
 	}
@@ -129,10 +128,10 @@ func XrayStart(configJSON string) error {
 		return err
 	}
 	instance = ins
+	runtime.GC()
 	return nil
 }
 
-// XrayStop останавливает ядро Xray.
 func XrayStop() error {
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
@@ -144,8 +143,6 @@ func XrayStop() error {
 	return err
 }
 
-// TunStart поднимает userspace TCP/IP-стек (lwIP) и направляет все
-// соединения в SOCKS5-прокси proxyAddr (обычно "127.0.0.1:10808").
 func TunStart(sinkArg PacketSink, proxyAddr string, mtu int, udpTimeoutSec int) error {
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
@@ -157,6 +154,9 @@ func TunStart(sinkArg PacketSink, proxyAddr string, mtu int, udpTimeoutSec int) 
 	}
 	tunMu.Unlock()
 
+	if sinkArg == nil {
+		return errors.New("packet sink is nil")
+	}
 	ta, err := net.ResolveTCPAddr("tcp", proxyAddr)
 	if err != nil {
 		return err
@@ -168,13 +168,12 @@ func TunStart(sinkArg PacketSink, proxyAddr string, mtu int, udpTimeoutSec int) 
 	}
 	timeout := time.Duration(udpTimeoutSec) * time.Second
 
+	dh := newDNSHandler(proxyAddr, socks.NewUDPHandler(host, port, timeout))
 	activeSink.Store(sinkHolder{s: sinkArg})
 
 	core.RegisterTCPConnHandler(socks.NewTCPHandler(host, port))
-	core.RegisterUDPConnHandler(newDNSHandler(proxyAddr, socks.NewUDPHandler(host, port, timeout)))
+	core.RegisterUDPConnHandler(dh)
 
-	// OutputFn может вызываться как из TunInput, так и из фонового таймера lwIP.
-	// Чтение sink через atomic.Value исключает дедлок с TunStop.
 	core.RegisterOutputFn(func(data []byte) (int, error) {
 		if len(data) == 0 {
 			return 0, nil
@@ -187,8 +186,6 @@ func TunStart(sinkArg PacketSink, proxyAddr string, mtu int, udpTimeoutSec int) 
 		if !ok || h.s == nil {
 			return len(data), nil
 		}
-		// Копируем буфер lwIP до передачи через мост gomobile, чтобы фоновые
-		// очереди на стороне Swift могли безопасно отправлять пакеты пачками.
 		pkt := make([]byte, len(data))
 		copy(pkt, data)
 		if err := h.s.WritePacket(pkt); err != nil {
@@ -199,38 +196,41 @@ func TunStart(sinkArg PacketSink, proxyAddr string, mtu int, udpTimeoutSec int) 
 
 	tunMu.Lock()
 	stack = core.NewLWIPStack()
+	activeDNS = dh
 	tunMu.Unlock()
-	_ = mtu // lwIP внутри go-tun2socks собран с MTU 1500; интерфейс utun также ставим в 1500
+	_ = mtu
 	return nil
 }
 
-// TunInput подаёт один IP-пакет из TUN в стек.
-// Сериализован через tunMu, но не блокирует фоновый OutputFn при остановке.
 func TunInput(pkt []byte) {
 	if len(pkt) == 0 {
 		return
 	}
-	tunMu.Lock()
+	tunMu.RLock()
 	st := stack
 	if st != nil {
 		_, _ = st.Write(pkt)
 	}
-	tunMu.Unlock()
+	tunMu.RUnlock()
 }
 
-// TunStop останавливает стек и закрывает все соединения без риска дедлока с OutputFn.
 func TunStop() error {
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
 
-	// Сначала отключаем sink, чтобы фоновый таймер lwIP не завис в Swift-очереди.
 	activeSink.Store(sinkHolder{s: nil})
 
 	tunMu.Lock()
 	st := stack
+	dh := activeDNS
 	stack = nil
+	activeDNS = nil
+	core.RegisterOutputFn(func([]byte) (int, error) { return 0, nil })
 	tunMu.Unlock()
 
+	if dh != nil {
+		dh.closeAll()
+	}
 	if st == nil {
 		return nil
 	}
