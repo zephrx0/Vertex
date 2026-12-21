@@ -24,9 +24,6 @@ VPN работает через системное расширение Packet T
 
 ## Установка
 
-Сборка предназначена для устройства с jailbreak и AppSync Unified. Это IPA с
-fake-sign, не сборка для App Store и не подпись Apple Developer.
-
 Скачайте [vertex_v2.0.ipa из последнего релиза](https://github.com/zephrx0/Vertex/releases/latest/download/vertex_v2.0.ipa)
 и установите его на совместимое устройство.
 
