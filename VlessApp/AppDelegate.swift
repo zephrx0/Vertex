@@ -8,7 +8,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let vc = UINavigationController(rootViewController: MainViewController())
-        window?.rootViewController = vc
+        let appWindow = UIWindow(frame: UIScreen.main.bounds)
+        appWindow.rootViewController = vc
+        appWindow.makeKeyAndVisible()
+        window = appWindow
         return true
     }
 
