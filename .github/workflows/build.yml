@@ -66,10 +66,10 @@ jobs:
           mkdir -p build/Payload
           cp -R "build/sym/Release-iphoneos/VlessApp.app" build/Payload/
           cd build
-          zip -qry vertex_v2.0.ipa Payload
+          zip -qry vertex_v2.1.ipa Payload
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vertex-2.0-ipa
-          path: build/vertex_v2.0.ipa
+          name: vertex-2.1-ipa
+          path: build/vertex_v2.1.ipa
