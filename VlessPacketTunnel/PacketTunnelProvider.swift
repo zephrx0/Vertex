@@ -455,9 +455,10 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
         lock.unlock()
 
         if let pkts = immediatePackets, let protos = immediateProtocols {
-            flushQueue.async { [weak self] in
-                autoreleasepool {
-                    self?.flow.writePackets(pkts, withProtocols: protos)
+            flushQueue.async { [weak self] () -> Void in
+                autoreleasepool { () -> Void in
+                    guard let self = self else { return }
+                    _ = self.flow.writePackets(pkts, withProtocols: protos)
                 }
             }
         } else if shouldSchedule {
