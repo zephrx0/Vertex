@@ -7,8 +7,8 @@
 1. Push в `main` автоматически запускает сборку. Можно также открыть вкладку
    Actions, выбрать **Build jailbreak IPA** и нажать **Run workflow**.
 2. Успешный workflow собирает Go core, Xcode app/extension, fake-sign через
-   `ldid` и загружает артефакт **`vertex-1.8-ipa`**.
-3. В артефакте находится **`vertex_v1.8.ipa`**. Проверяй версию и build внутри
+   `ldid` и загружает артефакт **`vertex-1.9-ipa`**.
+3. В артефакте находится **`vertex_v1.9.ipa`**. Проверяй версию и build внутри
    IPA, чтобы не раздавать файл из более старого запуска.
 
 Fake-sign предназначен для jailbreak-устройства с AppSync Unified. Это не
@@ -16,7 +16,7 @@ Fake-sign предназначен для jailbreak-устройства с AppS
 
 ## Локальная сборка ядра
 
-Нужен Mac с Xcode, Go 1.26.x, XcodeGen и `ldid`:
+Нужен Mac с Xcode, Go 1.20.x (строго, новее не подходит для iOS 12), XcodeGen и `ldid`:
 
 ```bash
 brew install xcodegen ldid

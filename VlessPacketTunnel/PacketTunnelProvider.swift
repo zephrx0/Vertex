@@ -294,10 +294,12 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
         guard let data = pkt, !data.isEmpty else { return }
         onBytesHandler(Int64(data.count))
         let addressFamily = (data[0] >> 4) == 6 ? AF_INET6 : AF_INET
+        // gomobile отдаёт буфер Go без копирования, а lwIP его переиспользует.
+        let packet = data.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
         // Keep packet output ordered without retaining an unbounded async
         // backlog when a browser opens many connections at once.
         writeQueue.sync {
-            flow.writePackets([data], withProtocols: [NSNumber(value: addressFamily)])
+            flow.writePackets([packet], withProtocols: [NSNumber(value: addressFamily)])
         }
     }
 }

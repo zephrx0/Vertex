@@ -4,18 +4,26 @@
 set -euo pipefail
 
 IOS_MIN=12.0
+# iOS 12 поддерживается только до Go 1.20 (https://go.dev/wiki/Darwin).
+# Ядро, собранное более новым Go, падает на iPhone 5s при запуске.
+MOBILE_VERSION=v0.0.0-20240806205939-81131f6468ab   # последний gomobile под Go < 1.21
+case "$(go env GOVERSION)" in
+  go1.20*) ;;
+  *) echo "Нужен Go 1.20.x, найден $(go env GOVERSION)" >&2; exit 1 ;;
+esac
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_DIR="$ROOT_DIR/XrayFramework"
 
 echo "== 1/3 Подготавливаем модуль ядра =="
 cd "$ROOT_DIR/core-go"
-GO111MODULE=on go mod tidy   # подтянет xray-core 1.8.24 и go-tun2socks 1.16.11 (+ indirect)
+GO111MODULE=on go mod tidy   # подтянет xray-core 1.8.3 и go-tun2socks 1.16.11 (+ indirect)
 
 echo "== 2/3 Устанавливаем gomobile =="
-GO111MODULE=on go get golang.org/x/mobile@latest
-GO111MODULE=on go install golang.org/x/mobile/cmd/gomobile@latest
-GO111MODULE=on go install golang.org/x/mobile/cmd/gobind@latest
+GO111MODULE=on go get golang.org/x/mobile@$MOBILE_VERSION
+# -linkmode=external добавляет LC_UUID, без него новые macOS не запускают бинарники Go 1.20
+GO111MODULE=on go install -ldflags=-linkmode=external golang.org/x/mobile/cmd/gomobile@$MOBILE_VERSION
+GO111MODULE=on go install -ldflags=-linkmode=external golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION
 export PATH="$PATH:$(go env GOPATH)/bin"
 gomobile init
 
@@ -23,7 +31,7 @@ echo "== 3/3 gomobile bind =="
 mkdir -p "$OUT_DIR"
 GO111MODULE=on gomobile bind \
   -target=ios -iosversion "$IOS_MIN" \
-  -ldflags="-checklinkname=0 -s -w" \
+  -ldflags="-s -w" \
   -o "$OUT_DIR/VlessCore.xcframework" \
   ./vlesscore
 
