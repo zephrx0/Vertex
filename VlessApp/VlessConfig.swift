@@ -17,6 +17,16 @@ struct VlessProfile: Codable {
     var allowInsecure: Bool = false
 
     var hostLabel: String { return "\(address):\(port)" }
+
+    /// Приводит UUID без дефисов к каноничному формату 8-4-4-4-12 для Xray.
+    var normalizedUUID: String {
+        let clean = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "").lowercased()
+        guard clean.count == 32 else { return uuid }
+        let s = Array(clean)
+        return String(s[0..<8]) + "-" + String(s[8..<12]) + "-" +
+               String(s[12..<16]) + "-" + String(s[16..<20]) + "-" + String(s[20..<32])
+    }
 }
 
 enum VlessParser {
@@ -65,8 +75,10 @@ extension VlessProfile {
         if security == "reality" {
             if let pbk = publicKey { items.append(("pbk", pbk)) }
             if let sid = shortId { items.append(("sid", sid)) }
-        } else if security == "tls" {
-            if let path = path { items.append(("path", path)) }
+        }
+        if let path = path, !path.isEmpty {
+            let key = network == "grpc" ? "serviceName" : "path"
+            items.append((key, path))
         }
         if allowInsecure { items.append(("allowInsecure", "1")) }
         components.queryItems = items.map { URLQueryItem(name: $0.0, value: $0.1) }
@@ -359,7 +371,7 @@ extension VlessProfile {
         let tls = stream["tlsSettings"] as? [String: Any] ?? [:]
         let reality = stream["realitySettings"] as? [String: Any] ?? [:]
         values["sni"] = (reality["serverName"] as? String) ?? (tls["serverName"] as? String)
-        values["fingerprint"] = reality["fingerprint"] as? String
+        values["fingerprint"] = (reality["fingerprint"] as? String) ?? (tls["fingerprint"] as? String)
         values["pbk"] = reality["publicKey"] as? String
         values["sid"] = reality["shortId"] as? String
         if let insecure = tls["allowInsecure"] as? Bool { values["allowInsecure"] = insecure ? "true" : "false" }

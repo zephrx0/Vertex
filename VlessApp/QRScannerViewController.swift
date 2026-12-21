@@ -32,8 +32,21 @@ class QRScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsD
         }
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        previewLayer?.frame = view.bounds
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if session.isRunning {
+            DispatchQueue.global(qos: .utility).async { [session] in
+                session.stopRunning()
+            }
+        }
+    }
+
     @objc private func close() {
-        session.stopRunning()
         navigationController?.popViewController(animated: true)
     }
 

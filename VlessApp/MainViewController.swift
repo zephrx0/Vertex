@@ -56,9 +56,16 @@ class MainViewController: UIViewController {
         updateUI()
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        refreshTimer?.invalidate()
+        cancelPing()
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         reloadServers()
+        refreshTimer?.invalidate()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.updateTraffic()
             self?.updateConnectionStatus()
@@ -187,7 +194,8 @@ class MainViewController: UIViewController {
             switch bytes {
             case ..<1024: return "\(bytes) Б"
             case ..<(1024 * 1024): return String(format: "%.1f КБ", Double(bytes) / 1024)
-            default: return String(format: "%.1f МБ", Double(bytes) / (1024 * 1024))
+            case ..<(1024 * 1024 * 1024): return String(format: "%.1f МБ", Double(bytes) / (1024 * 1024))
+            default: return String(format: "%.2f ГБ", Double(bytes) / (1024 * 1024 * 1024))
             }
         }
         rxCell.detailTextLabel?.text = fmt(ServerStore.shared.bytesIn)
@@ -236,13 +244,31 @@ class MainViewController: UIViewController {
         pingStartedAt = ProcessInfo.processInfo.systemUptime
         pingCell.detailTextLabel?.text = "Проверка…"
 
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.finishPing(identifier: identifier, result: "Тайм-аут")
+        }
+        pingTimeout = timeout
+
+        // При активном VPN пингуем из процесса PacketTunnelExtension, чтобы не
+        // замерять локальный SYN-ACK от lwIP (1–3 мс) и не гонять пинг через старый прокси.
+        if VPNManager.shared.measureServerViaTunnel(host: profile.address, port: profile.port, completion: { [weak self] ms in
+            if let ms = ms {
+                self?.finishPing(identifier: identifier, result: "\(ms) мс")
+            } else {
+                self?.finishPing(identifier: identifier, result: "Нет ответа")
+            }
+        }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: timeout)
+            return
+        }
+
         let connection = NWConnection(host: NWEndpoint.Host(profile.address), port: port, using: .tcp)
         pingConnection = connection
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .ready:
                 guard let self = self else { return }
-                let milliseconds = Int(((ProcessInfo.processInfo.systemUptime - self.pingStartedAt) * 1000).rounded())
+                let milliseconds = max(1, Int(((ProcessInfo.processInfo.systemUptime - self.pingStartedAt) * 1000).rounded()))
                 DispatchQueue.main.async { self.finishPing(identifier: identifier, result: "\(milliseconds) мс") }
             case .failed:
                 DispatchQueue.main.async { [weak self] in
@@ -253,11 +279,6 @@ class MainViewController: UIViewController {
             }
         }
         connection.start(queue: DispatchQueue.global(qos: .utility))
-
-        let timeout = DispatchWorkItem { [weak self] in
-            self?.finishPing(identifier: identifier, result: "Тайм-аут")
-        }
-        pingTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
     }
 
@@ -317,6 +338,14 @@ class MainViewController: UIViewController {
             self?.present(nav, animated: true, completion: nil)
         })
         sheet.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            if let barButton = navigationItem.rightBarButtonItem {
+                popover.barButtonItem = barButton
+            } else {
+                popover.sourceView = view
+                popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            }
+        }
         present(sheet, animated: true, completion: nil)
     }
 
@@ -353,7 +382,15 @@ class MainViewController: UIViewController {
               servers.indices.contains(indexPath.row) else { return }
         let link = servers[indexPath.row].url
         let activity = UIActivityViewController(activityItems: [link], applicationActivities: nil)
-        activity.popoverPresentationController?.sourceView = view
+        if let popover = activity.popoverPresentationController {
+            if let cell = tableView.cellForRow(at: indexPath) {
+                popover.sourceView = cell
+                popover.sourceRect = cell.bounds
+            } else {
+                popover.sourceView = tableView
+                popover.sourceRect = CGRect(origin: point, size: CGSize(width: 1, height: 1))
+            }
+        }
         present(activity, animated: true, completion: nil)
     }
 
@@ -433,21 +470,32 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
         if indexPath.section == 3 { addServerTapped() }
         if indexPath.section == 1 && indexPath.row == 0 { pingSelectedServer() }
         guard indexPath.section == 2 else { return }
-        let wasSelected = ServerStore.shared.selectedIndex == indexPath.row
-        ServerStore.shared.select(at: indexPath.row)
+        let previousIndex = ServerStore.shared.selectedIndex
+        let wasSelected = previousIndex == indexPath.row
 
         if VPNManager.shared.status != .off && !wasSelected {
-            confirmReconnect { [weak self] in
+            let alert = UIAlertController(title: "Переподключить?",
+                                          message: "Переключить активный VPN на выбранный сервер?",
+                                          preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Да", style: .default) { [weak self] _ in
+                ServerStore.shared.select(at: indexPath.row)
+                self?.updateUI()
                 VPNManager.shared.reconnect { error in
                     DispatchQueue.main.async {
                         if let error = error {
                             self?.showAlert(title: "Ошибка", message: error.localizedDescription)
                         }
                         self?.updateUI()
+                        self?.pingSelectedServer()
                     }
                 }
-            }
+            })
+            alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+            present(alert, animated: true, completion: nil)
+            return
         }
+
+        ServerStore.shared.select(at: indexPath.row)
         updateUI()
         pingSelectedServer()
     }
@@ -456,7 +504,12 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
                    commit editingStyle: UITableViewCell.EditingStyle,
                    forRowAt indexPath: IndexPath) {
         guard editingStyle == .delete else { return }
+        let removingActive = (indexPath.row == ServerStore.shared.selectedIndex) && (VPNManager.shared.status != .off)
         ServerStore.shared.remove(at: indexPath.row)
+        if removingActive {
+            manualStopPending = true
+            VPNManager.shared.disconnect()
+        }
         reloadServers()
     }
 }

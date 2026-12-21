@@ -35,6 +35,7 @@ class AddServerViewController: UIViewController {
         label.text = placeholder
         label.font = UIFont.systemFont(ofSize: 12)
         label.textColor = .gray
+        label.translatesAutoresizingMaskIntoConstraints = false
 
         let field = UITextField()
         field.borderStyle = .roundedRect
@@ -152,10 +153,13 @@ class AddServerViewController: UIViewController {
             showAlert("Для Reality укажите public key"); return
         }
 
+        let u = Array(uuid)
+        let formattedUUID = String(u[0..<8]) + "-" + String(u[8..<12]) + "-" +
+                            String(u[12..<16]) + "-" + String(u[16..<20]) + "-" + String(u[20..<32])
         let securities = ["none", "tls", "reality"]
         let profile = VlessProfile(
             name: (nameField.text ?? "").isEmpty ? host : nameField.text!,
-            uuid: uuid,
+            uuid: formattedUUID,
             address: host,
             port: port,
             encryption: "none",

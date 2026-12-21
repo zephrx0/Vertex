@@ -10,6 +10,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private var xrayStarted = false
     private var tunStarted = false
     private var isStopping = false
+    private var packetSink: FlowPacketSink?
 
     private var bytesIn: Int64 = 0
     private var bytesOut: Int64 = 0
@@ -48,11 +49,13 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                                   networkPrefixLengths: [NSNumber(value: 64)])
         ipv6.includedRoutes = [NEIPv6Route.default()]
         settings.ipv6Settings = ipv6
-        // DNS внутри туннеля: запросы уйдут через lwIP -> SOCKS5 -> Xray (VLESS UDP).
+        // DNS внутри туннеля: запросы уйдут через lwIP -> SOCKS5 -> Xray.
         let dnsSettings = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8"])
         dnsSettings.matchDomains = [""]
         settings.dnsSettings = dnsSettings
-        settings.mtu = NSNumber(value: 1280)
+        // ВАЖНО: lwIP в go-tun2socks работает с MTU 1500 (TCP MSS 1460).
+        // При MTU 1280 на utun крупные входящие пакеты (TLS сертификаты, видео) молча дропались.
+        settings.mtu = NSNumber(value: 1500)
 
         setTunnelNetworkSettings(settings) { [weak self] error in
             guard let strongSelf = self else { return }
@@ -65,8 +68,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             // 1. Ядро Xray: локальный SOCKS5 на 127.0.0.1:10808 с VLESS-outbound.
             ServerStore.shared.setTunnelPhase("xray-start")
             do {
+                let cfg = try PacketTunnelProvider.xrayConfig(for: profile)
                 var startError: NSError?
-                VlesscoreXrayStart(PacketTunnelProvider.xrayConfig(for: profile), &startError)
+                VlesscoreXrayStart(cfg, &startError)
                 if let startError = startError { throw startError }
                 strongSelf.xrayStarted = true
             } catch {
@@ -83,11 +87,14 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 let sink = FlowPacketSink(onBytes: { count in
                     weakProvider?.addOutgoingBytes(count)
                 }, flow: strongSelf.packetFlow)
+                strongSelf.packetSink = sink
                 var startError: NSError?
-                VlesscoreTunStart(sink, "127.0.0.1:10808", 1280, 20, &startError)
+                VlesscoreTunStart(sink, "127.0.0.1:10808", 1500, 30, &startError)
                 if let startError = startError { throw startError }
                 strongSelf.tunStarted = true
             } catch {
+                strongSelf.packetSink?.close()
+                strongSelf.packetSink = nil
                 if strongSelf.xrayStarted {
                     var stopError: NSError?
                     VlesscoreXrayStop(&stopError)
@@ -106,17 +113,20 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     /// Непрерывное чтение пакетов из TUN и подача их в стек.
+    /// autoreleasepool критичен на iPhone 5s (1 ГБ ОЗУ), чтобы временные NSData не копились при бурстах.
     private func startPump() {
         guard !isStopping else { return }
         packetFlow.readPackets { [weak self] packets, _ in
             guard let strongSelf = self, !strongSelf.isStopping else { return }
             if strongSelf.tunStarted && !packets.isEmpty {
-                var total = 0
-                for packet in packets {
-                    total += packet.count
-                    VlesscoreTunInput(packet)
+                autoreleasepool {
+                    var total = 0
+                    for packet in packets {
+                        total += packet.count
+                        VlesscoreTunInput(packet)
+                    }
+                    strongSelf.addIncomingBytes(Int64(total))
                 }
-                strongSelf.addIncomingBytes(Int64(total))
             }
             strongSelf.startPump()
         }
@@ -127,6 +137,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason,
                              completionHandler: @escaping () -> Void) {
         isStopping = true
+        packetSink?.close()
+        packetSink = nil
         statsTimer?.cancel()
         statsTimer = nil
         memoryPressureSource?.cancel()
@@ -159,7 +171,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         ServerStore.shared.recordTunnelIssue(message, phase: phase)
     }
 
-    // MARK: - Трафик
+    // MARK: - Трафик (64-битные счётчики без переполнения на 2 ГБ)
 
     func addIncomingBytes(_ count: Int64) {
         statsLock.lock()
@@ -182,7 +194,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func startStats() {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.schedule(deadline: .now() + 1, repeating: 1.5, leeway: .milliseconds(300))
         timer.setEventHandler { [weak self] in self?.writeStats() }
         timer.resume()
         statsTimer = timer
@@ -194,8 +206,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         let incoming = bytesIn
         let outgoing = bytesOut
         statsLock.unlock()
-        defaults.set(Int(incoming), forKey: tunBytesInKey)
-        defaults.set(Int(outgoing), forKey: tunBytesOutKey)
+        defaults.set(NSNumber(value: incoming), forKey: tunBytesInKey)
+        defaults.set(NSNumber(value: outgoing), forKey: tunBytesOutKey)
     }
 
     private func startMemoryPressureMonitor() {
@@ -209,10 +221,31 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         memoryPressureSource = source
     }
 
-    // MARK: - Отладка
+    // MARK: - IPC с приложением (реальный пинг в обход utun и диагностика)
 
     override func handleAppMessage(_ messageData: Data,
-                                   completionHandler: (@Sendable (Data?) -> Void)?) {
+                                   completionHandler: ((Data?) -> Void)?) {
+        let request = String(data: messageData, encoding: .utf8) ?? ""
+        if request.hasPrefix("ping:") {
+            // Формат: "ping:<port>:<host>"
+            let rest = String(request.dropFirst("ping:".count))
+            if let colon = rest.firstIndex(of: ":"),
+               let port = Int(rest[..<colon]) {
+                let host = String(rest[rest.index(after: colon)...])
+                DispatchQueue.global(qos: .utility).async {
+                    var err: NSError?
+                    var ms: Int64 = -1
+                    ms = VlesscoreMeasureTCPConnect(host, port, 4000, &err)
+                    if err != nil || ms < 0 {
+                        completionHandler?("err".data(using: .utf8))
+                    } else {
+                        completionHandler?("ok:\(ms)".data(using: .utf8))
+                    }
+                }
+                return
+            }
+        }
+
         var info = "stopped"
         if tunStarted { info = "running" }
         else if xrayStarted { info = "xray only" }
@@ -221,7 +254,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     // MARK: - JSON-конфиг Xray под VLESS-профиль
 
-    static func xrayConfig(for p: VlessProfile) -> String {
+    static func xrayConfig(for p: VlessProfile) throws -> String {
         var stream: [String: Any] = ["network": p.network, "security": p.security]
         if p.network == "ws" {
             stream["wsSettings"] = ["path": p.path ?? "/",
@@ -237,13 +270,17 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 "shortId": p.shortId ?? ""
             ] as [String: Any]
         } else if p.security == "tls" {
-            stream["tlsSettings"] = [
-                "serverName": p.sni ?? "",
+            var tlsSettings: [String: Any] = [
+                "serverName": p.sni ?? p.address,
                 "allowInsecure": p.allowInsecure
-            ] as [String: Any]
+            ]
+            if let fp = p.fingerprint, !fp.isEmpty {
+                tlsSettings["fingerprint"] = fp
+            }
+            stream["tlsSettings"] = tlsSettings
         }
 
-        // Vision имеет смысл только для Reality поверх TCP
+        // Vision имеет смысл только для TLS/Reality поверх TCP
         let flow = p.flow ?? ((p.security == "reality" && p.network == "tcp") ? "xtls-rprx-vision" : "")
 
         let config: [String: Any] = [
@@ -264,22 +301,33 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 "tag": "vless-out", "protocol": "vless",
                 "settings": ["vnext": [[
                     "address": p.address, "port": p.port,
-                    "users": [["id": p.uuid, "encryption": p.encryption, "flow": flow]]
+                    "users": [["id": p.normalizedUUID, "encryption": p.encryption, "flow": flow]]
                 ]]],
                 "streamSettings": stream
             ]]
         ]
-        let data = try! JSONSerialization.data(withJSONObject: config)
-        return String(data: data, encoding: .utf8)!
+        let data = try JSONSerialization.data(withJSONObject: config)
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw NSError(domain: "Vless", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Не удалось собрать конфиг Xray"])
+        }
+        return json
     }
 }
 
-/// Мост «стек lwIP -> packetFlow». Реализует сгенерированный gomobile-протокол.
+/// Мост «стек lwIP -> packetFlow» с пакетным (batched) сливом без синхронной блокировки Go-потоков.
 final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
 
     private let flow: NEPacketTunnelFlow
-    private let writeQueue = DispatchQueue(label: "vless.sink")
+    private let lock = NSLock()
+    private let flushQueue = DispatchQueue(label: "vless.sink.flush", qos: .userInteractive)
     private let onBytesHandler: (Int64) -> Void
+
+    private var pendingPackets: [Data] = []
+    private var pendingProtocols: [NSNumber] = []
+    private var flushScheduled = false
+    private var closed = false
+    private let maxPendingBatch = 64
 
     init(onBytes: @escaping (Int64) -> Void, flow: NEPacketTunnelFlow) {
         self.onBytesHandler = onBytes
@@ -287,18 +335,73 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
         super.init()
     }
 
-    /// Каждый исходящий IP-пакет из стека уходит в TUN.
-    /// Вызывается из Go-горутин — сериализуем запись.
+    func close() {
+        lock.lock()
+        closed = true
+        pendingPackets.removeAll(keepingCapacity: false)
+        pendingProtocols.removeAll(keepingCapacity: false)
+        lock.unlock()
+    }
+
+    /// Вызывается из Go-горутин. Складывает пакет в ограниченный буфер и планирует
+    /// асинхронный batch-слив в writePackets — без writeQueue.sync на каждый пакет и без дедлоков.
     func writePacket(_ pkt: Data?) throws {
         guard let data = pkt, !data.isEmpty else { return }
         onBytesHandler(Int64(data.count))
-        let addressFamily = (data[0] >> 4) == 6 ? AF_INET6 : AF_INET
-        // gomobile отдаёт буфер Go без копирования, а lwIP его переиспользует.
-        let packet = data.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
-        // Keep packet output ordered without retaining an unbounded async
-        // backlog when a browser opens many connections at once.
-        writeQueue.sync {
-            flow.writePackets([packet], withProtocols: [NSNumber(value: addressFamily)])
+        let proto = NSNumber(value: (data[0] >> 4) == 6 ? AF_INET6 : AF_INET)
+        // Копируем из Go-буфера в управляемую Swift Data.
+        let packet = Data(data)
+
+        var immediatePackets: [Data]?
+        var immediateProtocols: [NSNumber]?
+        var shouldSchedule = false
+
+        lock.lock()
+        if closed {
+            lock.unlock()
+            return
+        }
+        pendingPackets.append(packet)
+        pendingProtocols.append(proto)
+        if pendingPackets.count >= maxPendingBatch {
+            immediatePackets = pendingPackets
+            immediateProtocols = pendingProtocols
+            pendingPackets.removeAll(keepingCapacity: true)
+            pendingProtocols.removeAll(keepingCapacity: true)
+        } else if !flushScheduled {
+            flushScheduled = true
+            shouldSchedule = true
+        }
+        lock.unlock()
+
+        if let pkts = immediatePackets, let protos = immediateProtocols {
+            flushQueue.async { [weak self] in
+                autoreleasepool {
+                    self?.flow.writePackets(pkts, withProtocols: protos)
+                }
+            }
+        } else if shouldSchedule {
+            flushQueue.async { [weak self] in
+                self?.drainPending()
+            }
+        }
+    }
+
+    private func drainPending() {
+        autoreleasepool {
+            lock.lock()
+            flushScheduled = false
+            guard !closed, !pendingPackets.isEmpty else {
+                lock.unlock()
+                return
+            }
+            let pkts = pendingPackets
+            let protos = pendingProtocols
+            pendingPackets.removeAll(keepingCapacity: true)
+            pendingProtocols.removeAll(keepingCapacity: true)
+            lock.unlock()
+
+            flow.writePackets(pkts, withProtocols: protos)
         }
     }
 }

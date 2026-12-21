@@ -99,11 +99,48 @@ final class VPNManager {
         session?.stopVPNTunnel()
     }
 
-    /// Переподключение с новым выбранным сервером.
+    /// Переподключение с новым выбранным сервером: дожидаемся реального завершения
+    /// предыдущего процесса PacketTunnel (на iPhone 5s выгрузка Xray занимает > 0.7 с).
     func reconnect(completion: @escaping (Error?) -> Void) {
         disconnect()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+        waitUntilDisconnected(attemptsLeft: 25) { [weak self] in
             self?.connect(completion: completion)
+        }
+    }
+
+    private func waitUntilDisconnected(attemptsLeft: Int, ready: @escaping () -> Void) {
+        let current = manager?.connection.status ?? .disconnected
+        if current == .disconnected || current == .invalid || attemptsLeft <= 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: ready)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            self?.waitUntilDisconnected(attemptsLeft: attemptsLeft - 1, ready: ready)
+        }
+    }
+
+    /// Пинг через процесс PacketTunnelExtension, чтобы при включённом VPN
+    /// не замерять фейковый локальный SYN-ACK от lwIP (1–3 мс).
+    func measureServerViaTunnel(host: String, port: Int, completion: @escaping (Int?) -> Void) -> Bool {
+        guard status == .connected,
+              let session = session,
+              let payload = "ping:\(port):\(host)".data(using: .utf8) else {
+            return false
+        }
+        do {
+            try session.sendProviderMessage(payload) { response in
+                guard let data = response,
+                      let text = String(data: data, encoding: .utf8),
+                      text.hasPrefix("ok:"),
+                      let ms = Int(text.dropFirst(3)) else {
+                    DispatchQueue.main.async { completion(nil) }
+                    return
+                }
+                DispatchQueue.main.async { completion(ms) }
+            }
+            return true
+        } catch {
+            return false
         }
     }
 }

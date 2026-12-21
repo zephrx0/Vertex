@@ -129,8 +129,8 @@ final class ServerStore {
 
     // MARK: - Трафик (пишет extension, читает приложение)
 
-    var bytesIn: Int64 { Int64(defaults?.integer(forKey: "tun.bytes.in") ?? 0) }
-    var bytesOut: Int64 { Int64(defaults?.integer(forKey: "tun.bytes.out") ?? 0) }
+    var bytesIn: Int64 { (defaults?.object(forKey: "tun.bytes.in") as? NSNumber)?.int64Value ?? 0 }
+    var bytesOut: Int64 { (defaults?.object(forKey: "tun.bytes.out") as? NSNumber)?.int64Value ?? 0 }
 
     func resetTraffic() {
         defaults?.set(0, forKey: "tun.bytes.in")
