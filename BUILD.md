@@ -1,53 +1,49 @@
-# Быстрая сборка на Маке (порядок строго такой)
+# Сборка Vertex
 
-## 0. Что нужно
-- macOS с Xcode (для установки на iOS 12-устройство удобен старый Xcode 10.3
-  на Mojave; собираться проект может и свежим Xcode)
-- Go 1.26, XcodeGen и ldid (`brew install xcodegen ldid`)
-- Для установки на iOS 12: jailbreak и AppSync Unified
+## GitHub Actions
 
-## 1. Собрать ядро (5–15 минут)
+Рекомендуемый путь — workflow `.github/workflows/build.yml` на macOS:
+
+1. Push в `main` автоматически запускает сборку. Можно также открыть вкладку
+   Actions, выбрать **Build jailbreak IPA** и нажать **Run workflow**.
+2. Успешный workflow собирает Go core, Xcode app/extension, fake-sign через
+   `ldid` и загружает артефакт **`vertex-1.8-ipa`**.
+3. В артефакте находится **`vertex_v1.8.ipa`**. Проверяй версию и build внутри
+   IPA, чтобы не раздавать файл из более старого запуска.
+
+Fake-sign предназначен для jailbreak-устройства с AppSync Unified. Это не
+подпись Apple Developer и не сборка для App Store.
+
+## Локальная сборка ядра
+
+Нужен Mac с Xcode, Go 1.26.x, XcodeGen и `ldid`:
+
 ```bash
-cd vless-ios
+brew install xcodegen ldid
 ./scripts/build-core.sh
 ```
-Появится `XrayFramework/VlessCore.xcframework`:
-- **Xray-core 1.8.24** — протоколы VLESS/TLS/Reality/Vision/ws/grpc;
-- **go-tun2socks 1.16.11** — userspace TCP/IP-стек lwIP, работает БЕЗ
-  файлового дескриптора TUN (пакеты передаются массивами через gomobile).
 
-Первый запуск долгий: `go mod tidy` скачает зависимости, cgo скомпилирует lwIP.
+Скрипт собирает `XrayFramework/VlessCore.xcframework` через gomobile. Затем
+проект можно сгенерировать так:
 
-## 2. Сгенерировать Xcode-проект
 ```bash
+sed -i '' 's/REPLACE_WITH_YOUR_TEAM_ID//g' project.yml
 xcodegen
-open VlessApp.xcodeproj
 ```
 
-## 3. Entitlements
-App Group `group.vless.shared`, `application-identifier` и
-`packet-tunnel-provider` уже прописаны в entitlements. GitHub workflow fake-signs
-приложение и extension через ldid; платный Apple Developer account не нужен.
-   и packet-tunnel-provider. Если Xcode ругнётся — добавьте через
-   «+ Capability» в обоих таргетах; App Group должен называться ровно
-   `group.vless.shared`.
+Для полной IPA-сборки и fake-sign используй workflow как источник точных
+`xcodebuild`, entitlement и упаковочных команд. В workflow нет требования
+платного Developer аккаунта: он использует jailbreak fake-sign `ldid`.
 
-## 4. Собрать и поставить на iPhone 6
-- Подключите телефон (iOS 12), выберите таргет VlessApp → устройство → Run.
-- При первом запуске iOS спросит разрешение на VPN-профиль → «Разрешить».
-- Камера запрашивается при первом открытии QR-сканера.
+## Установка и проверка
 
-## 5. Проверка
-1. Добавьте сервер: «QR» (ссылка VLESS или URL подписки) / «+» / «Подписка» / вручную.
-2. Выберите сервер в списке (галочка), нажмите Connect.
-3. Откройте 2ip.ru / whoer.net — должен быть IP сервера.
+- Минимальная версия — iOS 12.0, целевая архитектура — arm64.
+- При первом подключении разреши создание VPN-профиля в системном окне.
+- После запуска Vertex добавь профиль или подписку, выбери сервер и нажми
+  «Подключить».
+- Если VPN отключается, смотри текст и этап запуска на главном экране. Для
+  системных логов подключи устройство к Console.app и отфильтруй
+  `VlessPacketTunnel`.
 
-## Отладка, если не работает
-- Логи extension: Console.app → устройство → фильтр по «VlessPacketTunnel».
-- Уровень логов Xray меняется в `PacketTunnelProvider.xrayConfig()`
-  (`"loglevel": "debug"`).
-- Типичные причины: bundle id extension ≠ `<id приложения>.VlessPacketTunnel`,
-  не совпадает App Group, сервер без поддержки UDP (тогда DNS не резолвится —
-  нужен VLESS-сервер с UDP/socks-UDP).
-- В разделе «HWID» можно скопировать постоянный UUID устройства и включить его
-  передачу в HTTP-заголовке `X-HWID` при загрузке подписки.
+Сборка CI проверяет компиляцию и упаковку. Работу соединения нужно отдельно
+проверять на устройстве с реальным сервером и подпиской.
