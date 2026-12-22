@@ -9,7 +9,7 @@ VPN работает через системное расширение Packet T
 с iOS 12.5.x.
 
 <p align="center">
-  <img src="docs/images/vertex-main-screen.jpg" width="320" alt="Главный экран Vertex 2.4.1">
+  <img src="docs/images/vertex-main-screen.jpg" width="320" alt="Подключённый VPN Vertex в настройках iPhone">
 </p>
 
 ## Возможности
