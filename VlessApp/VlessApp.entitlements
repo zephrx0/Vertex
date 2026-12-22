@@ -6,8 +6,6 @@
 	<string>VLESSLITE1.com.zephrx0.vlesslite</string>
 	<key>com.apple.developer.team-identifier</key>
 	<string>VLESSLITE1</string>
-	<key>get-task-allow</key>
-	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array><string>group.vless.shared</string></array>
 	<key>com.apple.developer.networking.networkextension</key>

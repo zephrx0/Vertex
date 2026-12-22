@@ -54,8 +54,9 @@ jobs:
           APP_ID="VLESSLITE1.com.zephrx0.vlesslite"
           TUNNEL_ID="VLESSLITE1.com.zephrx0.vlesslite.packet-tunnel"
 
-          ldid -S "$FRAMEWORKS_PATH/VlessCore.framework/VlessCore"
-          find "$FRAMEWORKS_PATH" -type f -name '*.dylib' -exec ldid -S {} \;
+          if [ -d "$FRAMEWORKS_PATH" ]; then
+            find "$FRAMEWORKS_PATH" -type f -name '*.dylib' -exec ldid -S {} \;
+          fi
           ldid -S"$PWD/VlessPacketTunnel/VlessPacketTunnel.entitlements" \
             "$TUNNEL_PATH/VlessPacketTunnel"
           ldid -S"$PWD/VlessApp/VlessApp.entitlements" "$APP_EXECUTABLE"
@@ -70,18 +71,18 @@ jobs:
           mkdir -p build/Payload
           cp -R "build/sym/Release-iphoneos/VlessApp.app" build/Payload/
           cd build
-          zip -qry vertex_v2.3.ipa Payload
+          zip -qry vertex_v2.4.ipa Payload
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vertex-2.3-ipa
-          path: build/vertex_v2.3.ipa
+          name: vertex-2.4-ipa
+          path: build/vertex_v2.4.ipa
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          name: Vertex 2.3
+          name: Vertex 2.4
           generate_release_notes: true
-          files: build/vertex_v2.3.ipa
+          files: build/vertex_v2.4.ipa

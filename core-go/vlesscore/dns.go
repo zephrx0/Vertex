@@ -8,128 +8,211 @@ import (
 	"time"
 
 	"github.com/eycorsican/go-tun2socks/core"
-	"golang.org/x/net/proxy"
+	xnet "github.com/xtls/xray-core/common/net"
 )
 
-const maxDNSPacketSize = 4096
+const (
+	maxDNSPacketSize = 4096
+	maxUDPStreams    = 96
+	udpReadBuffer    = 8192
+)
 
-type dnsHandler struct {
-	proxyAddr string
-	next      core.UDPConnHandler
-	slots     chan struct{}
-	dialer    proxy.Dialer
-
-	idleMu    sync.Mutex
-	idleTimer map[core.UDPConn]*time.Timer
-	closed    bool
+type udpStream struct {
+	conn  net.Conn
+	queue chan []byte
 }
 
-func newDNSHandler(proxyAddr string, next core.UDPConnHandler) *dnsHandler {
-	d, _ := proxy.SOCKS5("tcp", proxyAddr, nil, &net.Dialer{Timeout: 4 * time.Second})
-	return &dnsHandler{
-		proxyAddr: proxyAddr,
-		next:      next,
-		slots:     make(chan struct{}, 24),
-		dialer:    d,
-		idleTimer: make(map[core.UDPConn]*time.Timer),
+type udpSession struct {
+	timer   *time.Timer
+	streams map[string]*udpStream
+	queries int // DNS-запросы в работе
+}
+
+// udpHandler: UDP/53 идёт по TCP через VLESS, остальной UDP — потоками Xray.
+type udpHandler struct {
+	dial    dialFunc
+	timeout time.Duration
+	slots   chan struct{}
+
+	mu       sync.Mutex
+	sessions map[core.UDPConn]*udpSession
+	streams  int
+	closed   bool
+}
+
+func newUDPHandler(dial dialFunc, timeout time.Duration) *udpHandler {
+	return &udpHandler{
+		dial:     dial,
+		timeout:  timeout,
+		slots:    make(chan struct{}, 24),
+		sessions: make(map[core.UDPConn]*udpSession),
 	}
 }
 
-func (h *dnsHandler) scheduleClose(conn core.UDPConn, d time.Duration) {
-	h.idleMu.Lock()
-	defer h.idleMu.Unlock()
-	if h.closed {
-		_ = conn.Close()
+// sessionLocked возвращает сессию и продлевает её жизнь.
+func (h *udpHandler) sessionLocked(conn core.UDPConn) *udpSession {
+	s := h.sessions[conn]
+	if s == nil {
+		s = &udpSession{streams: make(map[string]*udpStream)}
+		s.timer = time.AfterFunc(h.timeout, func() { h.drop(conn) })
+		h.sessions[conn] = s
+	} else {
+		s.timer.Reset(h.timeout)
+	}
+	return s
+}
+
+func (h *udpHandler) releaseLocked(s *udpSession) {
+	s.timer.Stop()
+	for _, st := range s.streams {
+		close(st.queue)
+		_ = st.conn.Close()
+		h.streams--
+	}
+	s.streams = nil
+}
+
+func (h *udpHandler) drop(conn core.UDPConn) {
+	h.mu.Lock()
+	s := h.sessions[conn]
+	if s == nil {
+		h.mu.Unlock()
 		return
 	}
-	if t, ok := h.idleTimer[conn]; ok {
-		t.Reset(d)
-		return
-	}
-	h.idleTimer[conn] = time.AfterFunc(d, func() {
-		h.idleMu.Lock()
-		delete(h.idleTimer, conn)
-		h.idleMu.Unlock()
-		_ = conn.Close()
-	})
+	delete(h.sessions, conn)
+	h.releaseLocked(s)
+	h.mu.Unlock()
+	_ = conn.Close()
 }
 
-func (h *dnsHandler) closeAll() {
-	h.idleMu.Lock()
+func (h *udpHandler) closeAll() {
+	h.mu.Lock()
 	h.closed = true
-	conns := make([]core.UDPConn, 0, len(h.idleTimer))
-	for c, t := range h.idleTimer {
-		t.Stop()
+	conns := make([]core.UDPConn, 0, len(h.sessions))
+	for c, s := range h.sessions {
+		h.releaseLocked(s)
 		conns = append(conns, c)
 	}
-	h.idleTimer = make(map[core.UDPConn]*time.Timer)
-	h.idleMu.Unlock()
+	h.sessions = make(map[core.UDPConn]*udpSession)
+	h.mu.Unlock()
 	for _, c := range conns {
 		_ = c.Close()
 	}
 }
 
-func (h *dnsHandler) Connect(conn core.UDPConn, target *net.UDPAddr) error {
-	if target != nil && target.Port == 53 {
-		h.scheduleClose(conn, 6*time.Second)
-		return nil
+func (h *udpHandler) Connect(conn core.UDPConn, target *net.UDPAddr) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return io.ErrClosedPipe
 	}
-	return h.next.Connect(conn, target)
+	h.sessionLocked(conn)
+	return nil
 }
 
-func (h *dnsHandler) ReceiveTo(conn core.UDPConn, data []byte, addr *net.UDPAddr) error {
+// ReceiveTo вызывается из lwIP и не должен блокироваться.
+func (h *udpHandler) ReceiveTo(conn core.UDPConn, data []byte, addr *net.UDPAddr) error {
 	if addr == nil || len(data) == 0 {
 		return nil
 	}
-	if addr.Port != 53 {
-		return h.next.ReceiveTo(conn, data, addr)
-	}
-	if len(data) > maxDNSPacketSize {
+	dst := &net.UDPAddr{IP: append(net.IP(nil), addr.IP...), Port: addr.Port}
+	payload := append([]byte(nil), data...)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
 		return nil
 	}
-	h.scheduleClose(conn, 7*time.Second)
+	s := h.sessionLocked(conn)
 
-	msg := make([]byte, 2+len(data))
-	binary.BigEndian.PutUint16(msg, uint16(len(data)))
-	copy(msg[2:], data)
-	dst := &net.UDPAddr{IP: append(net.IP(nil), addr.IP...), Port: 53}
+	if dst.Port == 53 {
+		if len(payload) > maxDNSPacketSize {
+			return nil
+		}
+		select {
+		case h.slots <- struct{}{}:
+			s.queries++
+			go h.resolve(conn, s, payload, dst)
+		default:
+		}
+		return nil
+	}
 
-	select {
-	case h.slots <- struct{}{}:
+	key := dst.String()
+	st := s.streams[key]
+	if st == nil {
+		if h.streams >= maxUDPStreams {
+			return nil
+		}
+		out, err := h.dial(xnet.UDPDestination(xnet.IPAddress(dst.IP), xnet.Port(dst.Port)))
+		if err != nil {
+			return err
+		}
+		st = &udpStream{conn: out, queue: make(chan []byte, 32)}
+		s.streams[key] = st
+		h.streams++
 		go func() {
-			defer func() { <-h.slots }()
-			h.resolve(conn, msg, dst)
-		}()
-	default:
-		go func() {
-			timer := time.NewTimer(1200 * time.Millisecond)
-			defer timer.Stop()
-			select {
-			case h.slots <- struct{}{}:
-				defer func() { <-h.slots }()
-				h.resolve(conn, msg, dst)
-			case <-timer.C:
+			for p := range st.queue {
+				if _, err := st.conn.Write(p); err != nil {
+					return
+				}
 			}
 		}()
+		go h.readReplies(conn, st.conn, dst)
+	}
+	select {
+	case st.queue <- payload:
+	default: // очередь полна: для UDP потеря допустима
 	}
 	return nil
 }
 
-func (h *dnsHandler) resolve(conn core.UDPConn, msg []byte, dst *net.UDPAddr) {
-	d := h.dialer
-	if d == nil {
-		var err error
-		d, err = proxy.SOCKS5("tcp", h.proxyAddr, nil, &net.Dialer{Timeout: 4 * time.Second})
+func (h *udpHandler) readReplies(conn core.UDPConn, out net.Conn, from *net.UDPAddr) {
+	buf := make([]byte, udpReadBuffer)
+	for {
+		n, err := out.Read(buf)
 		if err != nil {
 			return
 		}
+		h.mu.Lock()
+		s := h.sessions[conn]
+		if s != nil {
+			s.timer.Reset(h.timeout)
+		}
+		h.mu.Unlock()
+		if s == nil {
+			return
+		}
+		if _, err := conn.WriteFrom(buf[:n], from); err != nil {
+			return
+		}
 	}
-	c, err := d.Dial("tcp", dst.String())
+}
+
+func (h *udpHandler) resolve(conn core.UDPConn, s *udpSession, query []byte, dst *net.UDPAddr) {
+	defer func() {
+		<-h.slots
+		h.mu.Lock()
+		s.queries--
+		// Сокет только для DNS можно закрыть почти сразу.
+		if h.sessions[conn] == s && s.queries == 0 && len(s.streams) == 0 {
+			s.timer.Reset(500 * time.Millisecond)
+		}
+		h.mu.Unlock()
+	}()
+
+	c, err := h.dial(xnet.TCPDestination(xnet.IPAddress(dst.IP), 53))
 	if err != nil {
 		return
 	}
 	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(6 * time.Second))
+	// SetDeadline у соединений Xray не работает, поэтому закрываем по таймеру.
+	timer := time.AfterFunc(6*time.Second, func() { _ = c.Close() })
+	defer timer.Stop()
+
+	msg := make([]byte, 2+len(query))
+	binary.BigEndian.PutUint16(msg, uint16(len(query)))
+	copy(msg[2:], query)
 	if _, err = c.Write(msg); err != nil {
 		return
 	}
@@ -140,6 +223,5 @@ func (h *dnsHandler) resolve(conn core.UDPConn, msg []byte, dst *net.UDPAddr) {
 	reply := make([]byte, int(n))
 	if _, err = io.ReadFull(c, reply); err == nil {
 		_, _ = conn.WriteFrom(reply, dst)
-		h.scheduleClose(conn, 500*time.Millisecond)
 	}
 }

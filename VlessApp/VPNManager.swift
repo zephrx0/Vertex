@@ -13,6 +13,8 @@ final class VPNManager {
     }
 
     private(set) var manager: NETunnelProviderManager?
+    private var isPreparing = false
+    private var prepareQueue: [(Error?) -> Void] = []
 
     var status: State {
         switch manager?.connection.status ?? .invalid {
@@ -26,40 +28,95 @@ final class VPNManager {
         return manager?.connection as? NETunnelProviderSession
     }
 
-    /// Сохраняет выбранный VLESS-профиль прямо в системный providerConfiguration,
-    /// чтобы туннель поднимался даже при недоступном App Group.
     func prepare(completion: @escaping (Error?) -> Void) {
-        NETunnelProviderManager.loadAllFromPreferences { managers, error in
-            if let error = error { completion(error); return }
+        let work = { [weak self] in
+            guard let strongSelf = self else { return }
+            strongSelf.prepareQueue.append(completion)
+            guard !strongSelf.isPreparing else { return }
+            strongSelf.isPreparing = true
+            strongSelf.performPrepare()
+        }
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
 
-            let ours = (managers ?? []).filter { manager in
-                let proto = manager.protocolConfiguration as? NETunnelProviderProtocol
+    private func finishPrepare(_ error: Error?) {
+        let finish = { [weak self] in
+            guard let strongSelf = self else { return }
+            let callbacks = strongSelf.prepareQueue
+            strongSelf.prepareQueue.removeAll()
+            strongSelf.isPreparing = false
+            for cb in callbacks {
+                cb(error)
+            }
+        }
+        if Thread.isMainThread {
+            finish()
+        } else {
+            DispatchQueue.main.async(execute: finish)
+        }
+    }
+
+    private func performPrepare() {
+        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
+            guard let strongSelf = self else { return }
+            if let error = error {
+                strongSelf.finishPrepare(error)
+                return
+            }
+
+            let ours = (managers ?? []).filter { item in
+                let proto = item.protocolConfiguration as? NETunnelProviderProtocol
                 return proto?.providerBundleIdentifier == VPNManager.extBundleID
             }
-            for extra in ours.dropFirst() { extra.removeFromPreferences() }
 
-            let selected = ServerStore.shared.selected
-            var providerCfg: [String: Any] = ["version": NSNumber(value: 2)]
-            if let json = selected?.toJSONString() {
-                providerCfg["selectedProfileJSON"] = json
+            let cleanupGroup = DispatchGroup()
+            for extra in ours.dropFirst() {
+                cleanupGroup.enter()
+                extra.removeFromPreferences { _ in
+                    cleanupGroup.leave()
+                }
             }
 
-            let manager = ours.first ?? NETunnelProviderManager()
-            manager.loadFromPreferences { loadError in
-                let proto = (loadError == nil ? (manager.protocolConfiguration as? NETunnelProviderProtocol) : nil)
-                    ?? NETunnelProviderProtocol()
-                proto.providerBundleIdentifier = VPNManager.extBundleID
-                proto.serverAddress = selected?.address ?? proto.serverAddress ?? "Vertex"
-                proto.providerConfiguration = providerCfg
-                proto.disconnectOnSleep = false
-                manager.protocolConfiguration = proto
-                manager.localizedDescription = "Vertex"
-                manager.isEnabled = true
+            cleanupGroup.notify(queue: .main) { [weak self] in
+                guard let strongSelf = self else { return }
+                let selected = ServerStore.shared.selected
+                var providerCfg: [String: Any] = ["version": NSNumber(value: 2)]
+                if let json = selected?.toJSONString() {
+                    providerCfg["selectedProfileJSON"] = json
+                }
 
-                manager.saveToPreferences { saveError in
-                    manager.loadFromPreferences { _ in
-                        self.manager = manager
-                        completion(saveError)
+                let targetManager = ours.first ?? NETunnelProviderManager()
+                targetManager.loadFromPreferences { [weak self] loadError in
+                    guard let strongSelf = self else { return }
+                    let proto = (loadError == nil ? (targetManager.protocolConfiguration as? NETunnelProviderProtocol) : nil)
+                        ?? NETunnelProviderProtocol()
+                    proto.providerBundleIdentifier = VPNManager.extBundleID
+                    proto.serverAddress = selected?.address ?? proto.serverAddress ?? "Vertex"
+                    proto.providerConfiguration = providerCfg
+                    proto.disconnectOnSleep = false
+                    targetManager.protocolConfiguration = proto
+                    targetManager.localizedDescription = "Vertex"
+                    targetManager.isEnabled = true
+
+                    targetManager.saveToPreferences { [weak self] saveError in
+                        guard let strongSelf = self else { return }
+                        if let saveError = saveError {
+                            strongSelf.finishPrepare(saveError)
+                            return
+                        }
+                        targetManager.loadFromPreferences { [weak self] reloadError in
+                            guard let strongSelf = self else { return }
+                            if let reloadError = reloadError {
+                                strongSelf.finishPrepare(reloadError)
+                                return
+                            }
+                            strongSelf.manager = targetManager
+                            strongSelf.finishPrepare(nil)
+                        }
                     }
                 }
             }
@@ -71,11 +128,20 @@ final class VPNManager {
         prepare { [weak self] error in
             if let error = error {
                 ServerStore.shared.recordTunnelIssue(error.localizedDescription, phase: "profile")
-                completion(error); return
+                completion(error)
+                return
             }
             guard let strongSelf = self, let session = strongSelf.session else {
                 completion(NSError(domain: "Vless", code: 10,
                                    userInfo: [NSLocalizedDescriptionKey: "Не удалось создать VPN-профиль"]))
+                return
+            }
+            let currentStatus = session.status
+            if currentStatus == .disconnecting {
+                let err = NSError(domain: "Vless", code: 11,
+                                  userInfo: [NSLocalizedDescriptionKey: "Предыдущая сессия VPN ещё завершается, подождите пару секунд"])
+                ServerStore.shared.recordTunnelIssue(err.localizedDescription, phase: "still-disconnecting")
+                completion(err)
                 return
             }
             do {
@@ -99,19 +165,35 @@ final class VPNManager {
 
     func reconnect(completion: @escaping (Error?) -> Void) {
         disconnect()
-        waitUntilDisconnected(attemptsLeft: 25) { [weak self] in
-            self?.connect(completion: completion)
+        waitUntilDisconnected(attemptsLeft: 35) { [weak self] disconnected in
+            guard let strongSelf = self else { return }
+            guard disconnected else {
+                let err = NSError(domain: "Vless", code: 12,
+                                  userInfo: [NSLocalizedDescriptionKey: "Тайм-аут завершения предыдущего VPN-соединения"])
+                ServerStore.shared.recordTunnelIssue(err.localizedDescription, phase: "disconnect-timeout")
+                completion(err)
+                return
+            }
+            strongSelf.connect(completion: completion)
         }
     }
 
-    private func waitUntilDisconnected(attemptsLeft: Int, ready: @escaping () -> Void) {
+    private func waitUntilDisconnected(attemptsLeft: Int, completion: @escaping (Bool) -> Void) {
         let current = manager?.connection.status ?? .disconnected
-        if current == .disconnected || current == .invalid || attemptsLeft <= 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: ready)
+        if current == .disconnected || current == .invalid {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                completion(true)
+            }
+            return
+        }
+        guard attemptsLeft > 0 else {
+            DispatchQueue.main.async {
+                completion(false)
+            }
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            self?.waitUntilDisconnected(attemptsLeft: attemptsLeft - 1, ready: ready)
+            self?.waitUntilDisconnected(attemptsLeft: attemptsLeft - 1, completion: completion)
         }
     }
 

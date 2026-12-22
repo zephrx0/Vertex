@@ -30,7 +30,7 @@ targets:
         embed: true
         codeSign: true
       - framework: XrayFramework/VlessCore.xcframework
-        embed: true
+        embed: false
 
   VlessPacketTunnel:
     type: app-extension
@@ -51,3 +51,4 @@ targets:
     dependencies:
       - sdk: NetworkExtension.framework
       - framework: XrayFramework/VlessCore.xcframework
+        embed: false
