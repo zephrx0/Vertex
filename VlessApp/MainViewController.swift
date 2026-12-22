@@ -153,7 +153,14 @@ class MainViewController: UIViewController {
 
         statusCell.textLabel?.text = "VPN"
         statusCell.selectionStyle = .none
-        statusCell.accessoryView = vpnSwitch
+        // iOS 12 прижимает текст .value1 вплотную к accessoryView, добавляем зазор.
+        let switchGap: CGFloat = 12
+        let switchSize = vpnSwitch.intrinsicContentSize
+        let switchBox = UIView(frame: CGRect(x: 0, y: 0, width: switchSize.width + switchGap,
+                                             height: switchSize.height))
+        vpnSwitch.frame = CGRect(origin: CGPoint(x: switchGap, y: 0), size: switchSize)
+        switchBox.addSubview(vpnSwitch)
+        statusCell.accessoryView = switchBox
 
         pingCell.textLabel?.text = "Проверить пинг"
 
