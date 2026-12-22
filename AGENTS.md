@@ -23,8 +23,13 @@ The canonical user-facing overview is `README.md`.
 Packet path:
 
 ```text
-NEPacketTunnelFlow → TunInput → go-tun2socks/lwIP → SOCKS5 127.0.0.1:10808
+NEPacketTunnelFlow → TunInput → go-tun2socks/lwIP → core.Dial
                    → Xray VLESS outbound → remote server
+```
+
+No local proxy port is opened; do not add Xray inbounds.
+
+```text
 ```
 
 The return path writes lwIP packets into `NEPacketTunnelFlow`. Preserve this
@@ -55,8 +60,8 @@ second network stack without replacing and verifying the complete packet path.
 7. Keep VPN stage/error persistence in the App Group. Update phase names in both
    `PacketTunnelProvider.swift` and `MainViewController.swift` if they change.
    The main screen must show the last useful reason when a connection stops.
-8. Subscription requests use `Happ/6.6.0/ios` and send device headers only when
-   the HWID toggle is enabled. HWID is a stable generated UUID, not a hardware
+8. Subscription requests use `Happ/6.6.0/ios` and send device headers while
+   the HWID toggle is enabled (on by default). HWID is a stable generated UUID, not a hardware
    serial. Never write full subscription URLs, UUIDs, HWID values or credentials
    to logs, alerts or documentation.
 9. The ping button currently measures TCP connection setup to the selected
@@ -69,9 +74,9 @@ second network stack without replacing and verifying the complete packet path.
 
 - The workflow uses Go 1.20.14 on macOS 15 (never newer: Go 1.21+ dropped iOS 12), runs `scripts/build-core.sh`, generates
   the Xcode project and creates a fake-signed jailbreak IPA with `ldid`.
-- Current app version is 2.3, build 14. When changing it, update both app and
+- Current app version is 2.4, build 16. When changing it, update both app and
   extension `Info.plist` files, the IPA filename and artifact name together.
-- Current workflow artifact is `vertex-2.3-ipa`, containing `vertex_v2.3.ipa`.
+- Current workflow artifact is `vertex-2.4-ipa`, containing `vertex_v2.4.ipa`.
   Download the artifact from the run for the current commit; do not reuse an IPA
   from an earlier run or an older artifact with the generic historical name.
 - After a successful workflow, verify both app and extension executables are in

@@ -13,6 +13,7 @@ class AddServerViewController: UIViewController, UITextFieldDelegate {
     private var sniField: UITextField!
     private var pbkField: UITextField!
     private var sidField: UITextField!
+    private var flowField: UITextField!
     private var networkControl: UISegmentedControl!
     private var securityControl: UISegmentedControl!
     private var insecureSwitch: UISwitch!
@@ -146,6 +147,7 @@ class AddServerViewController: UIViewController, UITextFieldDelegate {
         sniField = labeledField("SNI (для TLS/Reality)", keyboardType: .URL)
         pbkField = labeledField("Reality public key (pbk)", keyboardType: .asciiCapable)
         sidField = labeledField("Reality short id (sid)", keyboardType: .asciiCapable)
+        flowField = labeledField("Flow (опц., например xtls-rprx-vision)", keyboardType: .asciiCapable)
 
         let secLabel = UILabel()
         secLabel.text = "Безопасность"
@@ -207,8 +209,13 @@ class AddServerViewController: UIViewController, UITextFieldDelegate {
         guard port > 0 && port < 65536 else {
             showAlert("Некорректный порт"); return
         }
-        if securityControl.selectedSegmentIndex == 2 && pbk == nil {
-            showAlert("Для Reality укажите public key"); return
+        if securityControl.selectedSegmentIndex == 2 {
+            if networkControl.selectedSegmentIndex == 1 {
+                showAlert("Reality не работает поверх WebSocket (выберите tcp или grpc)"); return
+            }
+            if pbk == nil {
+                showAlert("Для Reality укажите public key"); return
+            }
         }
 
         let networks = ["tcp", "ws", "grpc"]
@@ -220,6 +227,7 @@ class AddServerViewController: UIViewController, UITextFieldDelegate {
             port: port,
             encryption: "none",
             network: networks[networkControl.selectedSegmentIndex],
+            flow: emptyToNil(flowField.text),
             security: securities[securityControl.selectedSegmentIndex],
             sni: emptyToNil(sniField.text),
             fingerprint: nil,
@@ -228,6 +236,9 @@ class AddServerViewController: UIViewController, UITextFieldDelegate {
             path: emptyToNil(pathField.text),
             allowInsecure: insecureSwitch.isOn
         )
+        if let reason = profile.unsupportedReason {
+            showAlert(reason); return
+        }
         ServerStore.shared.add(profile)
         NotificationCenter.default.post(name: Notification.Name("serversChanged"), object: nil)
         dismiss(animated: true, completion: nil)

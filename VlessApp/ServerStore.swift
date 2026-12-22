@@ -104,11 +104,32 @@ final class ServerStore {
     @discardableResult
     func add(_ profile: VlessProfile) -> Bool {
         var list = servers
-        if list.contains(where: { $0.url == profile.url }) { return false }
+        let key = profile.dedupKey
+        if list.contains(where: { $0.dedupKey == key }) { return false }
         list.append(profile)
         servers = list
         if selectedIndex < 0 { selectedIndex = list.count - 1 }
         return true
+    }
+
+    static let maxServers = 500
+
+    /// Пакетное добавление с одним декодированием списка; возвращает число добавленных.
+    @discardableResult
+    func add(contentsOf profiles: [VlessProfile]) -> Int {
+        var list = servers
+        var keys = Set(list.map { $0.dedupKey })
+        var added = 0
+        for profile in profiles where list.count < ServerStore.maxServers {
+            if keys.insert(profile.dedupKey).inserted {
+                list.append(profile)
+                added += 1
+            }
+        }
+        guard added > 0 else { return 0 }
+        servers = list
+        if selectedIndex < 0 { selectedIndex = 0 }
+        return added
     }
 
     func remove(at index: Int) {

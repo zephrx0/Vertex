@@ -16,7 +16,7 @@ class QRScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsD
         title = "Сканировать QR"
 
         navigationItem.leftBarButtonItem =
-            UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
+            UIBarButtonItem(title: "Готово", style: .done, target: self, action: #selector(close))
 
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:

@@ -24,6 +24,11 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
+        if #available(iOS 15.0, *) {
+            VlesscoreSetMemoryBudget(36)
+        } else {
+            VlesscoreSetMemoryBudget(14)
+        }
         isStopping = false
         xrayStarted = false
         tunStarted = false
@@ -94,11 +99,11 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             do {
                 weak var weakProvider = strongSelf
                 let sink = FlowPacketSink(onBytes: { count in
-                    weakProvider?.addOutgoingBytes(count)
+                    weakProvider?.addIncomingBytes(count)
                 }, flow: strongSelf.packetFlow)
                 strongSelf.packetSink = sink
                 var startError: NSError?
-                VlesscoreTunStart(sink, "127.0.0.1:10808", 1500, 30, &startError)
+                VlesscoreTunStart(sink, 1500, 30, &startError)
                 if let startError = startError { throw startError }
                 strongSelf.tunStarted = true
             } catch {
@@ -134,7 +139,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                         VlesscoreTunInput(packet)
                     }
                     if total > 0 {
-                        strongSelf.addIncomingBytes(Int64(total))
+                        strongSelf.addOutgoingBytes(Int64(total))
                     }
                 }
             }
@@ -289,6 +294,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     static func xrayConfig(for p: VlessProfile) throws -> String {
+        if let reason = p.unsupportedReason {
+            throw NSError(domain: "Vless", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: reason])
+        }
         let cleanAddress = VlessProfile.cleanHost(p.address)
         let effectiveSNI: String = {
             if let sni = p.sni?.trimmingCharacters(in: .whitespacesAndNewlines), !sni.isEmpty {
@@ -297,42 +306,59 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             return isIPAddress(cleanAddress) ? "" : cleanAddress
         }()
 
-        let netType = (p.network == "h2") ? "http" : p.network
-        var stream: [String: Any] = ["network": netType, "security": p.security]
+        let netType = p.canonicalNetwork
+        let secType = p.canonicalSecurity
+        var stream: [String: Any] = ["network": netType, "security": secType]
+        let hostList = p.resolvedHosts
 
         if netType == "ws" {
-            let wsHost = p.hostHeader ?? p.sni ?? cleanAddress
+            let wsHost = hostList.first ?? p.sni ?? cleanAddress
+            var headers: [String: String] = [:]
+            if !wsHost.isEmpty {
+                headers["Host"] = wsHost
+            }
             stream["wsSettings"] = [
                 "path": (p.path?.isEmpty == false) ? p.path! : "/",
-                "headers": ["Host": wsHost]
+                "headers": headers
             ] as [String: Any]
         } else if netType == "grpc" {
-            stream["grpcSettings"] = ["serviceName": p.path ?? ""] as [String: Any]
+            var grpcSettings: [String: Any] = [
+                "serviceName": p.path ?? "",
+                "multiMode": p.grpcMultiMode
+            ]
+            if let authority = p.grpcAuthority?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !authority.isEmpty {
+                grpcSettings["authority"] = authority
+            }
+            stream["grpcSettings"] = grpcSettings
         } else if netType == "http" {
             var httpSettings: [String: Any] = ["path": (p.path?.isEmpty == false) ? p.path! : "/"]
-            if let hHost = p.hostHeader ?? p.sni ?? (isIPAddress(cleanAddress) ? nil : cleanAddress),
-               !hHost.isEmpty {
-                httpSettings["host"] = hHost
-                    .split(separator: ",")
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { !$0.isEmpty }
+            if !hostList.isEmpty {
+                httpSettings["host"] = hostList
+            } else if !effectiveSNI.isEmpty {
+                httpSettings["host"] = [effectiveSNI]
             }
             stream["httpSettings"] = httpSettings
         } else if netType == "tcp", p.headerType?.lowercased() == "http" {
-            let httpHost = p.hostHeader ?? p.sni ?? cleanAddress
             let reqPath = (p.path?.isEmpty == false) ? p.path! : "/"
+            var reqHeaders: [String: [String]] = [:]
+            if !hostList.isEmpty {
+                reqHeaders["Host"] = hostList
+            } else if !effectiveSNI.isEmpty {
+                reqHeaders["Host"] = [effectiveSNI]
+            }
             stream["tcpSettings"] = [
                 "header": [
                     "type": "http",
                     "request": [
                         "path": [reqPath],
-                        "headers": ["Host": [httpHost]]
+                        "headers": reqHeaders
                     ]
                 ]
             ] as [String: Any]
         }
 
-        if p.security == "reality" {
+        if secType == "reality" {
             var reality: [String: Any] = [
                 "serverName": effectiveSNI,
                 "fingerprint": (p.fingerprint?.isEmpty == false) ? p.fingerprint! : "chrome",
@@ -343,7 +369,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 reality["spiderX"] = spx
             }
             stream["realitySettings"] = reality
-        } else if p.security == "tls" {
+        } else if secType == "tls" {
             var tlsSettings: [String: Any] = [
                 "allowInsecure": p.allowInsecure
             ]
@@ -365,13 +391,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             stream["tlsSettings"] = tlsSettings
         }
 
-        let flow: String = {
-            if let explicit = p.flow, !explicit.isEmpty { return explicit }
-            if p.security == "reality" && netType == "tcp" && p.headerType?.lowercased() != "http" {
-                return "xtls-rprx-vision"
-            }
-            return ""
-        }()
+        let flow = (p.flow ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         let config: [String: Any] = [
             "log": ["loglevel": "warning"],
@@ -382,11 +402,6 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 "downlinkOnly": 1,
                 "bufferSize": 4
             ]]],
-            "inbounds": [[
-                "tag": "socks-in", "listen": "127.0.0.1", "port": 10808,
-                "protocol": "socks",
-                "settings": ["udp": true, "auth": "noauth"]
-            ]],
             "outbounds": [[
                 "tag": "vless-out", "protocol": "vless",
                 "settings": ["vnext": [[
@@ -412,15 +427,21 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
 
     private let flow: NEPacketTunnelFlow
-    private let lock = NSLock()
+    private let cond = NSCondition()
     private let flushQueue = DispatchQueue(label: "vless.sink.flush", qos: .userInteractive)
     private let onBytesHandler: (Int64) -> Void
 
     private var pendingPackets: [Data] = []
     private var pendingProtocols: [NSNumber] = []
+    private var readIndex = 0
+    private var pendingBytes = 0
     private var flushScheduled = false
     private var closed = false
-    private let maxPendingBatch = 64
+
+    private let batchSize = 64
+    private let maxQueuedPackets = 512
+    private let maxQueuedBytes = 768 * 1024
+    private let backpressureWaitSec: TimeInterval = 0.015
 
     init(onBytes: @escaping (Int64) -> Void, flow: NEPacketTunnelFlow) {
         self.onBytesHandler = onBytes
@@ -429,11 +450,14 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
     }
 
     func close() {
-        lock.lock()
+        cond.lock()
         closed = true
         pendingPackets.removeAll(keepingCapacity: false)
         pendingProtocols.removeAll(keepingCapacity: false)
-        lock.unlock()
+        readIndex = 0
+        pendingBytes = 0
+        cond.broadcast()
+        cond.unlock()
     }
 
     func writePacket(_ pkt: Data?) throws {
@@ -443,60 +467,95 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
             return Data(bytes: base, count: rawBuf.count)
         }
         guard !packet.isEmpty else { return }
-        onBytesHandler(Int64(packet.count))
+        if packet.count > maxQueuedBytes {
+            throw NSError(domain: "VlessSink", code: 10,
+                          userInfo: [NSLocalizedDescriptionKey: "IP packet exceeds maximum queue budget"])
+        }
         let proto = NSNumber(value: (packet[0] >> 4) == 6 ? AF_INET6 : AF_INET)
 
-        var immediatePackets: [Data]?
-        var immediateProtocols: [NSNumber]?
         var shouldSchedule = false
+        let deadline = Date(timeIntervalSinceNow: backpressureWaitSec)
 
-        lock.lock()
-        if closed {
-            lock.unlock()
-            return
+        cond.lock()
+        while !closed && ((pendingPackets.count - readIndex) >= maxQueuedPackets || (pendingBytes + packet.count) > maxQueuedBytes) {
+            if !cond.wait(until: deadline) {
+                break
+            }
         }
+        if closed {
+            cond.unlock()
+            throw NSError(domain: "VlessSink", code: 11,
+                          userInfo: [NSLocalizedDescriptionKey: "Packet sink is closed"])
+        }
+        if (pendingPackets.count - readIndex) >= maxQueuedPackets || (pendingBytes + packet.count) > maxQueuedBytes {
+            cond.unlock()
+            throw NSError(domain: "VlessSink", code: 12,
+                          userInfo: [NSLocalizedDescriptionKey: "Packet sink queue saturated"])
+        }
+
         pendingPackets.append(packet)
         pendingProtocols.append(proto)
-        if pendingPackets.count >= maxPendingBatch {
-            immediatePackets = pendingPackets
-            immediateProtocols = pendingProtocols
-            pendingPackets.removeAll(keepingCapacity: true)
-            pendingProtocols.removeAll(keepingCapacity: true)
-        } else if !flushScheduled {
+        pendingBytes += packet.count
+        if !flushScheduled {
             flushScheduled = true
             shouldSchedule = true
         }
-        lock.unlock()
+        cond.unlock()
 
-        if let pkts = immediatePackets, let protos = immediateProtocols {
-            flushQueue.async { [weak self] () -> Void in
-                autoreleasepool { () -> Void in
-                    guard let self = self else { return }
-                    _ = self.flow.writePackets(pkts, withProtocols: protos)
-                }
-            }
-        } else if shouldSchedule {
+        if shouldSchedule {
             flushQueue.async { [weak self] in
-                self?.drainPending()
+                self?.drainLoop()
             }
         }
     }
 
-    private func drainPending() {
-        autoreleasepool {
-            lock.lock()
-            flushScheduled = false
-            guard !closed, !pendingPackets.isEmpty else {
-                lock.unlock()
+    private func drainLoop() {
+        while true {
+            var batchPkts: [Data] = []
+            var batchProtos: [NSNumber] = []
+            var drainedBytes = 0
+
+            cond.lock()
+            let available = pendingPackets.count - readIndex
+            if closed || available <= 0 {
+                pendingPackets.removeAll(keepingCapacity: true)
+                pendingProtocols.removeAll(keepingCapacity: true)
+                readIndex = 0
+                pendingBytes = 0
+                flushScheduled = false
+                cond.broadcast()
+                cond.unlock()
                 return
             }
-            let pkts = pendingPackets
-            let protos = pendingProtocols
-            pendingPackets.removeAll(keepingCapacity: true)
-            pendingProtocols.removeAll(keepingCapacity: true)
-            lock.unlock()
+            let take = min(batchSize, available)
+            let end = readIndex + take
+            batchPkts = Array(pendingPackets[readIndex..<end])
+            batchProtos = Array(pendingProtocols[readIndex..<end])
+            for p in batchPkts { drainedBytes += p.count }
+            pendingBytes = max(0, pendingBytes - drainedBytes)
+            readIndex = end
+            if readIndex >= pendingPackets.count {
+                pendingPackets.removeAll(keepingCapacity: true)
+                pendingProtocols.removeAll(keepingCapacity: true)
+                readIndex = 0
+            }
+            cond.broadcast()
+            cond.unlock()
 
-            flow.writePackets(pkts, withProtocols: protos)
+            let written: Bool = autoreleasepool {
+                flow.writePackets(batchPkts, withProtocols: batchProtos)
+            }
+            if written {
+                if drainedBytes > 0 {
+                    onBytesHandler(Int64(drainedBytes))
+                }
+            } else {
+                cond.lock()
+                let isClosed = closed
+                cond.unlock()
+                if isClosed { return }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
         }
     }
 }

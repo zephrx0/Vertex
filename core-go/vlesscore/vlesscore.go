@@ -1,10 +1,11 @@
-// Package vlesscore объединяет минимальное ядро Xray (только VLESS + SOCKS5)
+// Package vlesscore объединяет минимальное ядро Xray (только исходящий VLESS)
 // и go-tun2socks (lwIP) в один фреймворк VlessCore.xcframework (gomobile bind).
 package vlesscore
 
 import (
 	"errors"
 	"io"
+	"math"
 	"net"
 	"runtime"
 	"runtime/debug"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/eycorsican/go-tun2socks/core"
-	"github.com/eycorsican/go-tun2socks/proxy/socks"
 
 	xraycore "github.com/xtls/xray-core/core"
 )
@@ -22,8 +22,23 @@ func init() {
 	if runtime.GOMAXPROCS(0) > 2 {
 		runtime.GOMAXPROCS(2)
 	}
-	debug.SetGCPercent(100)
-	debug.SetMemoryLimit(12 << 20)
+}
+
+// SetMemoryBudget задаёт мягкий ориентир памяти для Go runtime (debug.SetMemoryLimit)
+// и частоту GC. Это бюджет только Go-кучи/стеков/метаданных (без бинарника, C/lwIP и Swift),
+// поэтому он дополняется системным обработчиком memory pressure в PacketTunnelProvider.
+func SetMemoryBudget(limitMB int) {
+	if limitMB <= 0 {
+		debug.SetGCPercent(100)
+		debug.SetMemoryLimit(math.MaxInt64)
+		return
+	}
+	if limitMB <= 16 {
+		debug.SetGCPercent(50)
+	} else {
+		debug.SetGCPercent(100)
+	}
+	debug.SetMemoryLimit(int64(limitMB) << 20)
 }
 
 type PacketSink interface {
@@ -36,6 +51,7 @@ var (
 
 	tunMu sync.RWMutex
 	stack core.LWIPStack
+	udpH  *udpHandler
 )
 
 func XrayStart(jsonConfig string) error {
@@ -87,9 +103,7 @@ func (w *sinkWriter) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	buf := make([]byte, len(p))
-	copy(buf, p)
-	if err := w.sink.WritePacket(buf); err != nil {
+	if err := w.sink.WritePacket(p); err != nil {
 		return 0, err
 	}
 	return len(p), nil
@@ -97,42 +111,47 @@ func (w *sinkWriter) Write(p []byte) (int, error) {
 
 func (w *sinkWriter) Close() error { return nil }
 
-func TunStart(sink PacketSink, socksAddr string, mtu int, udpTimeoutSec int) error {
+// TunStart соединяет lwIP напрямую с Xray (core.Dial), без локального SOCKS-порта.
+// XrayStart должен быть вызван раньше.
+func TunStart(sink PacketSink, mtu int, udpTimeoutSec int) error {
 	if sink == nil {
 		return errors.New("nil PacketSink")
-	}
-	host, portStr, err := net.SplitHostPort(socksAddr)
-	if err != nil {
-		return err
-	}
-	portNum, err := strconv.ParseUint(portStr, 10, 16)
-	if err != nil {
-		return err
-	}
-	if mtu <= 0 {
-		mtu = 1500
 	}
 	if udpTimeoutSec <= 0 {
 		udpTimeoutSec = 30
 	}
 
+	xrayMu.Lock()
+	inst := instance
+	xrayMu.Unlock()
+	if inst == nil {
+		return errors.New("xray is not started")
+	}
+
 	tunMu.Lock()
 	defer tunMu.Unlock()
 
+	if udpH != nil {
+		udpH.closeAll()
+		udpH = nil
+	}
 	if stack != nil {
 		_ = stack.Close()
 		stack = nil
 	}
 
+	uh := newUDPHandler(xrayDialer(inst), time.Duration(udpTimeoutSec)*time.Second)
+
 	core.RegisterOutputFn((&sinkWriter{sink: sink}).Write)
-	core.RegisterTCPConnHandler(socks.NewTCPHandler(host, uint16(portNum)))
-	core.RegisterUDPConnHandler(socks.NewUDPHandler(host, uint16(portNum),
-		time.Duration(udpTimeoutSec)*time.Second))
+	core.RegisterTCPConnHandler(&tcpHandler{dial: xrayDialer(inst)})
+	core.RegisterUDPConnHandler(uh)
 
 	st := core.NewLWIPStack()
 	if st == nil {
+		uh.closeAll()
 		return errors.New("NewLWIPStack returned nil")
 	}
+	udpH = uh
 	stack = st
 	return nil
 }
@@ -155,11 +174,16 @@ func TunStop() error {
 	tunMu.Lock()
 	st := stack
 	stack = nil
+	dh := udpH
+	udpH = nil
 	core.RegisterOutputFn(func(data []byte) (int, error) {
 		return len(data), io.EOF
 	})
 	tunMu.Unlock()
 
+	if dh != nil {
+		dh.closeAll()
+	}
 	var err error
 	if st != nil {
 		err = st.Close()
