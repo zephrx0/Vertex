@@ -276,9 +276,10 @@ class MainViewController: UIViewController {
             showAlert(title: "Информационная строка", message: "Это заголовок подписки, выберите реальный сервер ниже")
             return
         }
-        if let reason = selected.unsupportedReason {
+        if selected.isUnsupportedTransport {
             vpnSwitch.setOn(false, animated: true)
-            showAlert(title: "Конфигурация не поддерживается", message: reason)
+            showAlert(title: "Транспорт не поддерживается",
+                      message: "Сервер использует \(selected.network), который не поддерживается ядром под iOS 12+. Выберите сервер с grpc, ws или tcp.")
             return
         }
         manualStopPending = false
@@ -420,52 +421,33 @@ class MainViewController: UIViewController {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let url = URL(string: trimmed),
            let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" {
-            confirm(title: "Загрузить подписку?",
-                    message: "Адрес: \(url.host ?? trimmed)\nДобавляйте только те ссылки, которым доверяете.",
-                    action: "Загрузить") { [weak self] in
-                self?.navigationController?.pushViewController(
-                    SubscriptionViewController(subscriptionURL: trimmed, fetchOnAppear: true),
-                    animated: true
-                )
-            }
+            navigationController?.pushViewController(
+                SubscriptionViewController(subscriptionURL: trimmed, fetchOnAppear: true),
+                animated: true
+            )
             return
         }
 
         let profiles = VlessProfile.parseSubscription(trimmed)
-        guard !profiles.isEmpty else {
+        var imported = 0
+        var duplicates = 0
+        for profile in profiles {
+            if ServerStore.shared.add(profile) {
+                imported += 1
+            } else {
+                duplicates += 1
+            }
+        }
+        VPNManager.shared.prepare { _ in }
+        reloadServers()
+        if imported > 0 {
+            let suffix = duplicates > 0 ? " (дубликатов пропущено: \(duplicates))" : ""
+            showAlert(title: "Готово", message: "Импортировано серверов: \(imported)\(suffix)")
+        } else if duplicates > 0 {
+            showAlert(title: "Уже добавлен", message: "Такой сервер уже есть в списке")
+        } else {
             showAlert(title: "Некорректная ссылка", message: "Ожидается vless://, подписка или конфиг")
-            return
         }
-        var lines = profiles.prefix(3).map { profile -> String in
-            let risk = profile.riskLabel.map { " — ⚠️ \($0)" } ?? ""
-            return "\(profile.name)\n\(profile.hostLabel)\(risk)"
-        }
-        if profiles.count > 3 { lines.append("и ещё \(profiles.count - 3)") }
-        let risky = profiles.filter { $0.riskLabel != nil }.count
-        if risky > 0 {
-            lines.append("Небезопасных профилей: \(risky). Трафик и UUID могут перехватить.")
-        }
-        confirm(title: "Добавить серверы?", message: lines.joined(separator: "\n\n"),
-                action: "Добавить") { [weak self] in
-            let imported = ServerStore.shared.add(contentsOf: profiles)
-            VPNManager.shared.prepare { _ in }
-            self?.reloadServers()
-            self?.showAlert(title: "Готово", message: "Импортировано серверов: \(imported)")
-        }
-    }
-
-    private func confirm(title: String, message: String, action: String,
-                         handler: @escaping () -> Void) {
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
-        alert.addAction(UIAlertAction(title: action, style: .default) { _ in handler() })
-        topController.present(alert, animated: true, completion: nil)
-    }
-
-    private var topController: UIViewController {
-        var top: UIViewController = navigationController ?? self
-        while let next = top.presentedViewController { top = next }
-        return top
     }
 
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
@@ -490,7 +472,7 @@ class MainViewController: UIViewController {
     private func showAlert(title: String, message: String?) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
-        topController.present(alert, animated: true, completion: nil)
+        present(alert, animated: true, completion: nil)
     }
 }
 
@@ -540,7 +522,6 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
         if profile.security != "none" { detail += ", \(profile.security.capitalized)" }
         if profile.network != "tcp" { detail += ", \(profile.network)" }
         if profile.isUnsupportedTransport { detail += " (не поддерживается)" }
-        if !profile.isDummyInfoEntry, let risk = profile.riskLabel { detail += " ⚠️ \(risk)" }
         cell.detailTextLabel?.text = detail
         cell.detailTextLabel?.textColor = colorSubtext
         cell.detailTextLabel?.font = UIFont.systemFont(ofSize: 12)
@@ -560,8 +541,9 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
             showAlert(title: "Информационная строка", message: "Это заголовок подписки, выберите реальный сервер ниже")
             return
         }
-        if let reason = profile.unsupportedReason {
-            showAlert(title: "Конфигурация не поддерживается", message: reason)
+        if profile.isUnsupportedTransport {
+            showAlert(title: "Транспорт не поддерживается",
+                      message: "Сервер использует \(profile.network), который не поддерживается ядром под iOS 12+. Выберите сервер с grpc, ws или tcp.")
             return
         }
         let previousIndex = ServerStore.shared.selectedIndex

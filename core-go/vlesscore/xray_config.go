@@ -15,6 +15,7 @@ import (
 	applog "github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
+	_ "github.com/xtls/xray-core/app/proxyman/inbound"
 	_ "github.com/xtls/xray-core/app/proxyman/outbound"
 	clog "github.com/xtls/xray-core/common/log"
 	xnet "github.com/xtls/xray-core/common/net"
@@ -22,6 +23,7 @@ import (
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/uuid"
 	core "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/proxy/socks"
 	"github.com/xtls/xray-core/proxy/vless"
 	vlessoutbound "github.com/xtls/xray-core/proxy/vless/outbound"
 	"github.com/xtls/xray-core/transport/internet"
@@ -40,7 +42,7 @@ import (
 type liteConfig struct {
 	Log       *liteLog        `json:"log"`
 	Policy    *litePolicyRoot `json:"policy"`
-	Inbounds  []interface{}   `json:"inbounds"`
+	Inbounds  []liteInbound   `json:"inbounds"`
 	Outbounds []liteOutbound  `json:"outbounds"`
 }
 
@@ -58,6 +60,19 @@ type liteLevelPolicy struct {
 	UplinkOnly   *uint32 `json:"uplinkOnly"`
 	DownlinkOnly *uint32 `json:"downlinkOnly"`
 	BufferSize   *int32  `json:"bufferSize"`
+}
+
+type liteInbound struct {
+	Tag      string            `json:"tag"`
+	Listen   string            `json:"listen"`
+	Port     uint32            `json:"port"`
+	Protocol string            `json:"protocol"`
+	Settings liteSocksSettings `json:"settings"`
+}
+
+type liteSocksSettings struct {
+	UDP  bool   `json:"udp"`
+	Auth string `json:"auth"`
 }
 
 type liteOutbound struct {
@@ -100,8 +115,6 @@ type liteWSSettings struct {
 }
 
 type liteGRPCSettings struct {
-	Authority   string `json:"authority"`
-	Host        string `json:"host"`
 	ServiceName string `json:"serviceName"`
 	MultiMode   bool   `json:"multiMode"`
 }
@@ -166,6 +179,7 @@ func buildXrayConfig(rawJSON string) (*core.Config, error) {
 	apps := []*serial.TypedMessage{
 		serial.ToTypedMessage(logCfg),
 		serial.ToTypedMessage(&dispatcher.Config{}),
+		serial.ToTypedMessage(&proxyman.InboundConfig{}),
 		serial.ToTypedMessage(&proxyman.OutboundConfig{}),
 	}
 
@@ -205,9 +219,37 @@ func buildXrayConfig(rawJSON string) (*core.Config, error) {
 		apps = append(apps, serial.ToTypedMessage(&policy.Config{Level: levels}))
 	}
 
-	// Локальные порты не открываются: трафик из TUN идёт в Xray напрямую.
-	if len(cfg.Inbounds) != 0 {
-		return nil, errors.New("inbounds are not allowed")
+	var inbounds []*core.InboundHandlerConfig
+	for _, inb := range cfg.Inbounds {
+		if strings.ToLower(inb.Protocol) != "socks" {
+			return nil, fmt.Errorf("unsupported inbound protocol: %s", inb.Protocol)
+		}
+		listenIP := inb.Listen
+		if listenIP == "" {
+			listenIP = "127.0.0.1"
+		}
+		port := inb.Port
+		if port == 0 {
+			port = 10808
+		}
+		receiver := &proxyman.ReceiverConfig{
+			Listen: xnet.NewIPOrDomain(xnet.ParseAddress(listenIP)),
+			PortList: &xnet.PortList{
+				Range: []*xnet.PortRange{{From: port, To: port}},
+			},
+		}
+		socksCfg := &socks.ServerConfig{
+			AuthType:   socks.AuthType_NO_AUTH,
+			UdpEnabled: inb.Settings.UDP,
+		}
+		inbounds = append(inbounds, &core.InboundHandlerConfig{
+			Tag:              inb.Tag,
+			ReceiverSettings: serial.ToTypedMessage(receiver),
+			ProxySettings:    serial.ToTypedMessage(socksCfg),
+		})
+	}
+	if len(inbounds) == 0 {
+		return nil, errors.New("xray config has no inbounds")
 	}
 
 	var outbounds []*core.OutboundHandlerConfig
@@ -280,6 +322,7 @@ func buildXrayConfig(rawJSON string) (*core.Config, error) {
 
 	return &core.Config{
 		App:      apps,
+		Inbound:  inbounds,
 		Outbound: outbounds,
 	}, nil
 }
@@ -380,12 +423,7 @@ func buildStreamConfig(s *liteStreamSetting) (*internet.StreamConfig, error) {
 			Settings:     serial.ToTypedMessage(wsCfg),
 		})
 	} else if protoName == "grpc" && s.GRPCSettings != nil {
-		grpcHost := strings.TrimSpace(s.GRPCSettings.Authority)
-		if grpcHost == "" {
-			grpcHost = strings.TrimSpace(s.GRPCSettings.Host)
-		}
 		grpcCfg := &grpc.Config{
-			Host:        grpcHost,
 			ServiceName: s.GRPCSettings.ServiceName,
 			MultiMode:   s.GRPCSettings.MultiMode,
 		}
@@ -511,6 +549,7 @@ func buildHTTPHeaderTCPConfig(req *liteTCPHTTPRequest) *tcp.Config {
 	}
 	if len(headers) == 0 {
 		headers = []*httpheader.Header{
+			{Name: "Host", Value: []string{"www.bing.com"}},
 			{Name: "Connection", Value: []string{"keep-alive"}},
 		}
 	}
