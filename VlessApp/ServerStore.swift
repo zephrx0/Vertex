@@ -13,6 +13,34 @@ final class ServerStore {
 
     private init() {
         defaults = UserDefaults(suiteName: ServerStore.groupName)
+        repairServersIfNeeded()
+    }
+
+    /// Элемент списка, который не роняет декодирование всего массива.
+    private struct LossyProfile: Decodable {
+        let value: VlessProfile?
+
+        init(from decoder: Decoder) throws {
+            value = try? VlessProfile(from: decoder)
+        }
+    }
+
+    /// Если список читается не полностью, сохраняет исходные данные в
+    /// "servers.backup" и оставляет все читаемые профили.
+    private func repairServersIfNeeded() {
+        guard let data = defaults?.data(forKey: "servers"),
+              (try? JSONDecoder().decode([VlessProfile].self, from: data)) == nil else { return }
+        defaults?.set(data, forKey: "servers.backup")
+
+        let entries = (try? JSONDecoder().decode([LossyProfile].self, from: data)) ?? []
+        // Индекс выбранного сервера сдвигается на число пропущенных перед ним.
+        let old = selectedIndex
+        var index = -1
+        if entries.indices.contains(old), entries[old].value != nil {
+            index = entries[..<old].filter { $0.value != nil }.count
+        }
+        servers = entries.compactMap { $0.value }
+        selectedIndex = index
     }
 
     private(set) var servers: [VlessProfile] {

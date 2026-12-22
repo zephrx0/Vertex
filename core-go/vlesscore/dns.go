@@ -72,6 +72,20 @@ func (h *udpHandler) releaseLocked(s *udpSession) {
 	s.streams = nil
 }
 
+// removeStream убирает сломанный поток, чтобы следующая датаграмма открыла новый.
+// Повторные вызовы и вызовы после закрытия сессии ничего не делают.
+func (h *udpHandler) removeStream(s *udpSession, key string, st *udpStream) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s.streams[key] != st {
+		return
+	}
+	delete(s.streams, key)
+	close(st.queue)
+	_ = st.conn.Close()
+	h.streams--
+}
+
 func (h *udpHandler) drop(conn core.UDPConn) {
 	h.mu.Lock()
 	s := h.sessions[conn]
@@ -154,11 +168,12 @@ func (h *udpHandler) ReceiveTo(conn core.UDPConn, data []byte, addr *net.UDPAddr
 		go func() {
 			for p := range st.queue {
 				if _, err := st.conn.Write(p); err != nil {
+					h.removeStream(s, key, st)
 					return
 				}
 			}
 		}()
-		go h.readReplies(conn, st.conn, dst)
+		go h.readReplies(conn, s, key, st, dst)
 	}
 	select {
 	case st.queue <- payload:
@@ -167,10 +182,11 @@ func (h *udpHandler) ReceiveTo(conn core.UDPConn, data []byte, addr *net.UDPAddr
 	return nil
 }
 
-func (h *udpHandler) readReplies(conn core.UDPConn, out net.Conn, from *net.UDPAddr) {
+func (h *udpHandler) readReplies(conn core.UDPConn, owner *udpSession, key string, st *udpStream, from *net.UDPAddr) {
+	defer h.removeStream(owner, key, st)
 	buf := make([]byte, udpReadBuffer)
 	for {
-		n, err := out.Read(buf)
+		n, err := st.conn.Read(buf)
 		if err != nil {
 			return
 		}

@@ -1,6 +1,5 @@
 import UIKit
 import NetworkExtension
-import Network
 
 let colorBg: UIColor = {
     if #available(iOS 13.0, *) { return .systemGroupedBackground }
@@ -69,10 +68,11 @@ class MainViewController: UIViewController {
 
     private var servers: [VlessProfile] = []
     private var refreshTimer: Timer?
-    private var pingConnection: NWConnection?
-    private var pingTimeout: DispatchWorkItem?
-    private var pingIdentifier = 0
-    private var pingStartedAt: TimeInterval = 0
+    private let pinger = ServerPinger()
+    private let pingSpinner: UIActivityIndicatorView = {
+        if #available(iOS 13.0, *) { return UIActivityIndicatorView(style: .medium) }
+        return UIActivityIndicatorView(style: .gray)
+    }()
     private var pendingStartAt: TimeInterval?
     private var manualStopPending = false
     private var lastObservedVPNState: VPNManager.State = .off
@@ -97,15 +97,21 @@ class MainViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(applicationDidBecomeActive),
             name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(autoRefreshSubscriptions),
+            name: UIApplication.willEnterForegroundNotification, object: nil)
+        pinger.onChange = { [weak self] in self?.updatePing() }
 
         VPNManager.shared.prepare { _ in }
-        updateUI()
+        reloadServers()
+        // Запуск приложения; возврат из фона приходит через willEnterForeground.
+        autoRefreshSubscriptions()
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
         refreshTimer?.invalidate()
-        cancelPing()
+        pinger.cancel()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -122,7 +128,7 @@ class MainViewController: UIViewController {
         super.viewDidDisappear(animated)
         refreshTimer?.invalidate()
         refreshTimer = nil
-        cancelPing()
+        pinger.cancel()
     }
 
     @objc private func vpnStatusChanged() {
@@ -307,74 +313,29 @@ class MainViewController: UIViewController {
         }
     }
 
-    @objc private func pingSelectedServer() {
-        guard let profile = ServerStore.shared.selected,
-              !profile.isDummyInfoEntry,
-              let rawPort = UInt16(exactly: profile.port),
-              let port = NWEndpoint.Port(rawValue: rawPort) else {
-            pingCell.detailTextLabel?.text = "—"
-            return
-        }
-        cancelPing()
-        pingIdentifier += 1
-        let identifier = pingIdentifier
-        pingStartedAt = ProcessInfo.processInfo.systemUptime
-        pingCell.detailTextLabel?.text = "Проверка…"
-
-        let timeout = DispatchWorkItem { [weak self] in
-            self?.finishPing(identifier: identifier, result: "Тайм-аут")
-        }
-        pingTimeout = timeout
-
-        if VPNManager.shared.measureServerViaTunnel(host: VlessProfile.cleanHost(profile.address), port: profile.port, completion: { [weak self] ms in
-            if let ms = ms {
-                self?.finishPing(identifier: identifier, result: "\(ms) мс")
-            } else {
-                self?.finishPing(identifier: identifier, result: "Нет ответа")
-            }
-        }) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: timeout)
-            return
-        }
-
-        let connection = NWConnection(host: NWEndpoint.Host(VlessProfile.cleanHost(profile.address)), port: port, using: .tcp)
-        pingConnection = connection
-        connection.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready:
-                guard let self = self else { return }
-                let milliseconds = max(1, Int(((ProcessInfo.processInfo.systemUptime - self.pingStartedAt) * 1000).rounded()))
-                DispatchQueue.main.async { self.finishPing(identifier: identifier, result: "\(milliseconds) мс") }
-            case .failed:
-                DispatchQueue.main.async { [weak self] in
-                    self?.finishPing(identifier: identifier, result: "Нет ответа")
-                }
-            default:
-                break
-            }
-        }
-        connection.start(queue: DispatchQueue.global(qos: .utility))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
+    private func pingSelectedServer() {
+        guard let profile = ServerStore.shared.selected else { return }
+        pinger.check([profile])
     }
 
-    private func finishPing(identifier: Int, result: String) {
-        guard identifier == pingIdentifier else { return }
-        pingIdentifier += 1
-        pingTimeout?.cancel()
-        pingTimeout = nil
-        pingConnection?.stateUpdateHandler = nil
-        pingConnection?.cancel()
-        pingConnection = nil
-        pingCell.detailTextLabel?.text = result
+    private func pingAllServers() {
+        guard !pinger.isRunning else { return }
+        pinger.check(servers)
     }
 
-    private func cancelPing() {
-        pingIdentifier += 1
-        pingTimeout?.cancel()
-        pingTimeout = nil
-        pingConnection?.stateUpdateHandler = nil
-        pingConnection?.cancel()
-        pingConnection = nil
+    /// Обновляет колесо и видимые строки без reloadData, чтобы не сбивать свайп.
+    private func updatePing() {
+        if pinger.isRunning {
+            pingCell.accessoryView = pingSpinner
+            pingSpinner.startAnimating()
+        } else {
+            pingSpinner.stopAnimating()
+            pingCell.accessoryView = nil
+        }
+        for indexPath in tableView.indexPathsForVisibleRows ?? []
+            where indexPath.section == 2 && servers.indices.contains(indexPath.row) {
+            (tableView.cellForRow(at: indexPath) as? ServerCell)?.setPing(pinger.status(for: servers[indexPath.row]))
+        }
     }
 
     @objc private func openScanner() {
@@ -496,15 +457,29 @@ class MainViewController: UIViewController {
     }
 
     @objc private func refreshSubscriptions() {
-        guard !refreshingSubscriptions else { return }
+        updateSubscriptions(showReport: true)
+    }
+
+    /// Тихое обновление при открытии приложения: при ошибке остаётся старый список.
+    @objc private func autoRefreshSubscriptions() {
+        updateSubscriptions(showReport: false)
+    }
+
+    private func updateSubscriptions(showReport: Bool) {
+        guard !refreshingSubscriptions, !ServerStore.shared.subscriptions.isEmpty else { return }
         refreshingSubscriptions = true
         tableView.reloadData()
-        SubscriptionViewController.refreshAll { [weak self] report in
+        SubscriptionViewController.refreshAll(onApplied: { [weak self] in
+            // Индексы строк должны совпадать с хранилищем, пока грузятся остальные подписки.
+            self?.reloadServers()
+        }, completion: { [weak self] report in
             guard let strongSelf = self else { return }
             strongSelf.refreshingSubscriptions = false
             NotificationCenter.default.post(name: Notification.Name("serversChanged"), object: nil)
-            strongSelf.showAlert(title: "Подписки", message: report)
-        }
+            if showReport {
+                strongSelf.showAlert(title: "Подписки", message: report)
+            }
+        })
     }
 
     private func showAlert(title: String, message: String?) {
@@ -568,33 +543,30 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
             add.textLabel?.textColor = colorAccent
             return add
         }
-        let cell = tableView.dequeueReusableCell(withIdentifier: "server")
-            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "server")
+        let cell = tableView.dequeueReusableCell(withIdentifier: "server") as? ServerCell
+            ?? ServerCell(style: .default, reuseIdentifier: "server")
         let profile = servers[indexPath.row]
 
         cell.backgroundColor = colorCardBg
-        cell.textLabel?.text = profile.name
-        cell.textLabel?.textColor = (profile.isUnsupportedTransport || profile.isDummyInfoEntry) ? colorSubtext : colorText
-        cell.textLabel?.font = UIFont.systemFont(ofSize: 17)
+        cell.titleLabel.text = profile.name
+        cell.titleLabel.textColor = (profile.isUnsupportedTransport || profile.isDummyInfoEntry) ? colorSubtext : colorText
 
         var detail = profile.hostLabel
         if profile.security != "none" { detail += ", \(profile.security.capitalized)" }
         if profile.network != "tcp" { detail += ", \(profile.network)" }
         if profile.isUnsupportedTransport { detail += " (не поддерживается)" }
         if !profile.isDummyInfoEntry, let risk = profile.riskLabel { detail += " ⚠️ \(risk)" }
-        cell.detailTextLabel?.text = detail
-        cell.detailTextLabel?.textColor = colorSubtext
-        cell.detailTextLabel?.font = UIFont.systemFont(ofSize: 12)
+        cell.detailLabel.text = detail
 
-        cell.accessoryType = indexPath.row == ServerStore.shared.selectedIndex ? .checkmark : .none
-        cell.tintColor = colorAccent
+        cell.setSelectedServer(indexPath.row == ServerStore.shared.selectedIndex)
+        cell.setPing(profile.isDummyInfoEntry ? .unknown : pinger.status(for: profile))
         return cell
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 3 { addServerTapped() }
-        if indexPath.section == 1 && indexPath.row == 0 { pingSelectedServer() }
+        if indexPath.section == 1 && indexPath.row == 0 { pingAllServers() }
         guard indexPath.section == 2 else { return }
         let profile = servers[indexPath.row]
         if profile.isDummyInfoEntry {
@@ -613,7 +585,9 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
                                           message: "Переключить активный VPN на выбранный сервер?",
                                           preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "Да", style: .default) { [weak self] _ in
-                ServerStore.shared.select(at: indexPath.row)
+                // Пока был открыт вопрос, список мог обновиться из подписки.
+                guard let index = ServerStore.shared.servers.firstIndex(where: { $0.dedupKey == profile.dedupKey }) else { return }
+                ServerStore.shared.select(at: index)
                 self?.updateUI()
                 VPNManager.shared.reconnect { error in
                     DispatchQueue.main.async {

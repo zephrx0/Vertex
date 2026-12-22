@@ -28,6 +28,12 @@ struct VlessProfile: Codable {
     var headerType: String? = nil        // tcp headerType ("http")
     var source: String? = nil            // URL подписки, из которой пришёл профиль
 
+    enum CodingKeys: String, CodingKey {
+        case name, uuid, address, port, encryption, network, flow, security, sni
+        case fingerprint, publicKey, shortId, path, allowInsecure, hostHeader, hosts
+        case grpcAuthority, grpcMultiMode, alpn, spx, headerType, source
+    }
+
     var canonicalNetwork: String {
         return VlessProfile.normalizeNetwork(network)
     }
@@ -239,6 +245,36 @@ struct VlessProfile: Codable {
         guard let val = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !val.isEmpty else { return false }
         return val == "1" || val == "true" || val == "yes" || val == "on"
+    }
+}
+
+// В extension, чтобы сохранился memberwise-инициализатор.
+extension VlessProfile {
+    /// Старые записи могли не содержать новых полей: для них берутся значения по умолчанию.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        uuid = try c.decode(String.self, forKey: .uuid)
+        address = try c.decode(String.self, forKey: .address)
+        port = try c.decode(Int.self, forKey: .port)
+        encryption = try c.decode(String.self, forKey: .encryption)
+        network = try c.decode(String.self, forKey: .network)
+        flow = try c.decodeIfPresent(String.self, forKey: .flow)
+        security = try c.decode(String.self, forKey: .security)
+        sni = try c.decodeIfPresent(String.self, forKey: .sni)
+        fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint)
+        publicKey = try c.decodeIfPresent(String.self, forKey: .publicKey)
+        shortId = try c.decodeIfPresent(String.self, forKey: .shortId)
+        path = try c.decodeIfPresent(String.self, forKey: .path)
+        allowInsecure = try c.decodeIfPresent(Bool.self, forKey: .allowInsecure) ?? false
+        hostHeader = try c.decodeIfPresent(String.self, forKey: .hostHeader)
+        hosts = try c.decodeIfPresent([String].self, forKey: .hosts)
+        grpcAuthority = try c.decodeIfPresent(String.self, forKey: .grpcAuthority)
+        grpcMultiMode = try c.decodeIfPresent(Bool.self, forKey: .grpcMultiMode) ?? false
+        alpn = try c.decodeIfPresent(String.self, forKey: .alpn)
+        spx = try c.decodeIfPresent(String.self, forKey: .spx)
+        headerType = try c.decodeIfPresent(String.self, forKey: .headerType)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
     }
 }
 

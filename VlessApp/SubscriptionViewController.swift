@@ -128,12 +128,15 @@ class SubscriptionViewController: UIViewController {
         return request
     }
 
-    /// Обновляет все сохранённые подписки; completion приходит на главном потоке.
-    static func refreshAll(completion: @escaping (String) -> Void) {
-        refresh(ServerStore.shared.subscriptions, report: [], completion: completion)
+    /// Обновляет все сохранённые подписки; onApplied вызывается после каждой,
+    /// completion после всех. Оба приходят на главном потоке.
+    static func refreshAll(onApplied: @escaping () -> Void,
+                           completion: @escaping (String) -> Void) {
+        refresh(ServerStore.shared.subscriptions, report: [], onApplied: onApplied, completion: completion)
     }
 
     private static func refresh(_ urls: [String], report: [String],
+                                onApplied: @escaping () -> Void,
                                 completion: @escaping (String) -> Void) {
         guard let link = urls.first, let url = URL(string: link) else {
             completion(report.joined(separator: "\n\n"))
@@ -144,9 +147,14 @@ class SubscriptionViewController: UIViewController {
         loader.start(request: makeRequest(url)) { data, response, error in
             DispatchQueue.main.async {
                 _ = loader
-                let line = apply(link, data: data, response: response, error: error)
+                // Подписку могли удалить, пока шёл запрос: не возвращаем её.
+                var line = "удалена"
+                if ServerStore.shared.subscriptions.contains(link) {
+                    line = apply(link, data: data, response: response, error: error)
+                    onApplied()
+                }
                 refresh(Array(urls.dropFirst()), report: report + ["\(url.host ?? link): \(line)"],
-                        completion: completion)
+                        onApplied: onApplied, completion: completion)
             }
         }
     }

@@ -20,6 +20,19 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private var statsTimer: DispatchSourceTimer?
     private var memoryPressureSource: DispatchSourceProtocol?
 
+    /// Запуск и остановка ядра идут строго по очереди через эту очередь.
+    private let lifecycleQueue = DispatchQueue(label: "vless.tunnel.lifecycle")
+    /// Читаются и меняются только на lifecycleQueue.
+    private var pendingStart: ((Error?) -> Void)?
+    private var startGeneration = 0
+
+    /// Вызывает completionHandler старта не больше одного раза. Только на lifecycleQueue.
+    private func finishStart(_ error: Error?) {
+        guard let completion = pendingStart else { return }
+        pendingStart = nil
+        completion(error)
+    }
+
     // MARK: - Старт туннеля
 
     override func startTunnel(options: [String: NSObject]?,
@@ -29,10 +42,15 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         } else {
             VlesscoreSetMemoryBudget(14)
         }
-        isStopping = false
-        xrayStarted = false
-        tunStarted = false
-        packetSink = nil
+        let generation: Int = lifecycleQueue.sync {
+            isStopping = false
+            xrayStarted = false
+            tunStarted = false
+            packetSink = nil
+            pendingStart = completionHandler
+            startGeneration += 1
+            return startGeneration
+        }
         UserDefaults(suiteName: ServerStore.groupName)?.removeObject(forKey: "tun.last.issue")
         ServerStore.shared.setTunnelPhase("provider-started")
         let resolvedProfile: VlessProfile? = {
@@ -51,8 +69,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }()
         guard let profile = resolvedProfile else {
             recordTunnelIssue("No selected VLESS profile", phase: "profile-missing")
-            completionHandler(NSError(domain: "Vless", code: 1,
-                                      userInfo: [NSLocalizedDescriptionKey: "Профиль не выбран, добавьте сервер в приложении"]))
+            let error = NSError(domain: "Vless", code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "Профиль не выбран, добавьте сервер в приложении"])
+            lifecycleQueue.sync { finishStart(error) }
             return
         }
 
@@ -76,54 +95,60 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
         setTunnelNetworkSettings(settings) { [weak self] error in
             guard let strongSelf = self else { return }
-            if let error = error {
-                strongSelf.recordTunnelIssue(error.localizedDescription, phase: "settings-failed")
-                completionHandler(error)
-                return
-            }
+            strongSelf.lifecycleQueue.async {
+                // Пока применялись настройки, туннель могли остановить.
+                guard !strongSelf.isStopping,
+                      generation == strongSelf.startGeneration else { return }
 
-            ServerStore.shared.setTunnelPhase("xray-start")
-            do {
-                let cfg = try PacketTunnelProvider.xrayConfig(for: profile)
-                var startError: NSError?
-                VlesscoreXrayStart(cfg, &startError)
-                if let startError = startError { throw startError }
-                strongSelf.xrayStarted = true
-            } catch {
-                strongSelf.recordTunnelIssue(error.localizedDescription, phase: "xray-failed")
-                completionHandler(error)
-                return
-            }
-
-            ServerStore.shared.setTunnelPhase("tun-stack-start")
-            do {
-                weak var weakProvider = strongSelf
-                let sink = FlowPacketSink(onBytes: { count in
-                    weakProvider?.addIncomingBytes(count)
-                }, flow: strongSelf.packetFlow)
-                strongSelf.packetSink = sink
-                var startError: NSError?
-                VlesscoreTunStart(sink, 1500, 30, &startError)
-                if let startError = startError { throw startError }
-                strongSelf.tunStarted = true
-            } catch {
-                strongSelf.packetSink?.close()
-                strongSelf.packetSink = nil
-                if strongSelf.xrayStarted {
-                    var stopError: NSError?
-                    VlesscoreXrayStop(&stopError)
-                    strongSelf.xrayStarted = false
+                if let error = error {
+                    strongSelf.recordTunnelIssue(error.localizedDescription, phase: "settings-failed")
+                    strongSelf.finishStart(error)
+                    return
                 }
-                strongSelf.recordTunnelIssue(error.localizedDescription, phase: "tun-stack-failed")
-                completionHandler(error)
-                return
-            }
 
-            strongSelf.startPump()
-            strongSelf.startStats()
-            strongSelf.startMemoryPressureMonitor()
-            ServerStore.shared.setTunnelPhase("running")
-            completionHandler(nil)
+                ServerStore.shared.setTunnelPhase("xray-start")
+                do {
+                    let cfg = try PacketTunnelProvider.xrayConfig(for: profile)
+                    var startError: NSError?
+                    VlesscoreXrayStart(cfg, &startError)
+                    if let startError = startError { throw startError }
+                    strongSelf.xrayStarted = true
+                } catch {
+                    strongSelf.recordTunnelIssue(error.localizedDescription, phase: "xray-failed")
+                    strongSelf.finishStart(error)
+                    return
+                }
+
+                ServerStore.shared.setTunnelPhase("tun-stack-start")
+                do {
+                    weak var weakProvider = strongSelf
+                    let sink = FlowPacketSink(onBytes: { count in
+                        weakProvider?.addIncomingBytes(count)
+                    }, flow: strongSelf.packetFlow)
+                    strongSelf.packetSink = sink
+                    var startError: NSError?
+                    VlesscoreTunStart(sink, 1500, 30, &startError)
+                    if let startError = startError { throw startError }
+                    strongSelf.tunStarted = true
+                } catch {
+                    strongSelf.packetSink?.close()
+                    strongSelf.packetSink = nil
+                    if strongSelf.xrayStarted {
+                        var stopError: NSError?
+                        VlesscoreXrayStop(&stopError)
+                        strongSelf.xrayStarted = false
+                    }
+                    strongSelf.recordTunnelIssue(error.localizedDescription, phase: "tun-stack-failed")
+                    strongSelf.finishStart(error)
+                    return
+                }
+
+                strongSelf.startPump()
+                strongSelf.startStats()
+                strongSelf.startMemoryPressureMonitor()
+                ServerStore.shared.setTunnelPhase("running")
+                strongSelf.finishStart(nil)
+            }
         }
     }
 
@@ -151,35 +176,39 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func stopTunnel(with reason: NEProviderStopReason,
                              completionHandler: @escaping () -> Void) {
-        isStopping = true
-        packetSink?.close()
-        packetSink = nil
-        statsTimer?.cancel()
-        statsTimer = nil
-        memoryPressureSource?.cancel()
-        memoryPressureSource = nil
+        lifecycleQueue.async {
+            self.isStopping = true
+            self.finishStart(NSError(domain: "Vless", code: 4,
+                                userInfo: [NSLocalizedDescriptionKey: "Запуск VPN отменён"]))
+            self.packetSink?.close()
+            self.packetSink = nil
+            self.statsTimer?.cancel()
+            self.statsTimer = nil
+            self.memoryPressureSource?.cancel()
+            self.memoryPressureSource = nil
 
-        if tunStarted {
-            var stopError: NSError?
-            VlesscoreTunStop(&stopError)
-        }
-        tunStarted = false
-        if xrayStarted {
-            var stopError: NSError?
-            VlesscoreXrayStop(&stopError)
-        }
-        xrayStarted = false
-        VlesscoreTrimMemory()
+            if self.tunStarted {
+                var stopError: NSError?
+                VlesscoreTunStop(&stopError)
+            }
+            self.tunStarted = false
+            if self.xrayStarted {
+                var stopError: NSError?
+                VlesscoreXrayStop(&stopError)
+            }
+            self.xrayStarted = false
+            VlesscoreTrimMemory()
 
-        writeStats(force: true)
-        if reason == .userInitiated {
-            UserDefaults(suiteName: ServerStore.groupName)?.removeObject(forKey: "tun.last.issue")
-            ServerStore.shared.setTunnelPhase("idle")
-        } else {
-            recordTunnelIssue("VPN остановлен системой (код \(reason.rawValue))",
-                              phase: "provider-stopped-\(reason.rawValue)")
+            self.writeStats(force: true)
+            if reason == .userInitiated {
+                UserDefaults(suiteName: ServerStore.groupName)?.removeObject(forKey: "tun.last.issue")
+                ServerStore.shared.setTunnelPhase("idle")
+            } else {
+                self.recordTunnelIssue("VPN остановлен системой (код \(reason.rawValue))",
+                                  phase: "provider-stopped-\(reason.rawValue)")
+            }
+            completionHandler()
         }
-        completionHandler()
     }
 
     private func recordTunnelIssue(_ message: String, phase: String = "failed") {
@@ -433,7 +462,6 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
 
     private var pendingPackets: [Data] = []
     private var pendingProtocols: [NSNumber] = []
-    private var readIndex = 0
     private var pendingBytes = 0
     private var flushScheduled = false
     private var closed = false
@@ -442,6 +470,7 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
     private let maxQueuedPackets = 512
     private let maxQueuedBytes = 768 * 1024
     private let backpressureWaitSec: TimeInterval = 0.015
+    private let maxWriteAttempts = 6
 
     init(onBytes: @escaping (Int64) -> Void, flow: NEPacketTunnelFlow) {
         self.onBytesHandler = onBytes
@@ -454,7 +483,6 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
         closed = true
         pendingPackets.removeAll(keepingCapacity: false)
         pendingProtocols.removeAll(keepingCapacity: false)
-        readIndex = 0
         pendingBytes = 0
         cond.broadcast()
         cond.unlock()
@@ -477,7 +505,7 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
         let deadline = Date(timeIntervalSinceNow: backpressureWaitSec)
 
         cond.lock()
-        while !closed && ((pendingPackets.count - readIndex) >= maxQueuedPackets || (pendingBytes + packet.count) > maxQueuedBytes) {
+        while !closed && (pendingPackets.count >= maxQueuedPackets || (pendingBytes + packet.count) > maxQueuedBytes) {
             if !cond.wait(until: deadline) {
                 break
             }
@@ -487,7 +515,7 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
             throw NSError(domain: "VlessSink", code: 11,
                           userInfo: [NSLocalizedDescriptionKey: "Packet sink is closed"])
         }
-        if (pendingPackets.count - readIndex) >= maxQueuedPackets || (pendingBytes + packet.count) > maxQueuedBytes {
+        if pendingPackets.count >= maxQueuedPackets || (pendingBytes + packet.count) > maxQueuedBytes {
             cond.unlock()
             throw NSError(domain: "VlessSink", code: 12,
                           userInfo: [NSLocalizedDescriptionKey: "Packet sink queue saturated"])
@@ -511,51 +539,58 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
 
     private func drainLoop() {
         while true {
-            var batchPkts: [Data] = []
-            var batchProtos: [NSNumber] = []
-            var drainedBytes = 0
-
             cond.lock()
-            let available = pendingPackets.count - readIndex
-            if closed || available <= 0 {
-                pendingPackets.removeAll(keepingCapacity: true)
-                pendingProtocols.removeAll(keepingCapacity: true)
-                readIndex = 0
-                pendingBytes = 0
+            if closed || pendingPackets.isEmpty {
                 flushScheduled = false
                 cond.broadcast()
                 cond.unlock()
                 return
             }
-            let take = min(batchSize, available)
-            let end = readIndex + take
-            batchPkts = Array(pendingPackets[readIndex..<end])
-            batchProtos = Array(pendingProtocols[readIndex..<end])
-            for p in batchPkts { drainedBytes += p.count }
-            pendingBytes = max(0, pendingBytes - drainedBytes)
-            readIndex = end
-            if readIndex >= pendingPackets.count {
-                pendingPackets.removeAll(keepingCapacity: true)
-                pendingProtocols.removeAll(keepingCapacity: true)
-                readIndex = 0
+            // Пачка остаётся в очереди, пока не записана или не отброшена.
+            let take = min(batchSize, pendingPackets.count)
+            let batchPkts = Array(pendingPackets[0..<take])
+            let batchProtos = Array(pendingProtocols[0..<take])
+            cond.unlock()
+
+            let written = writeWithRetry(batchPkts, batchProtos)
+            let batchBytes = batchPkts.reduce(0) { $0 + $1.count }
+
+            cond.lock()
+            if closed {
+                cond.unlock()
+                return
             }
+            pendingPackets.removeFirst(take)
+            pendingProtocols.removeFirst(take)
+            pendingBytes = max(0, pendingBytes - batchBytes)
             cond.broadcast()
             cond.unlock()
 
-            let written: Bool = autoreleasepool {
-                flow.writePackets(batchPkts, withProtocols: batchProtos)
-            }
             if written {
-                if drainedBytes > 0 {
-                    onBytesHandler(Int64(drainedBytes))
-                }
+                onBytesHandler(Int64(batchBytes))
             } else {
-                cond.lock()
-                let isClosed = closed
-                cond.unlock()
-                if isClosed { return }
-                Thread.sleep(forTimeInterval: 0.002)
+                NSLog("VlessSink: dropped %d packets after %d attempts", take, maxWriteAttempts)
             }
         }
+    }
+
+    /// Повторяет запись с паузами 2, 4, 8, 16, 32 мс.
+    private func writeWithRetry(_ packets: [Data], _ protocols: [NSNumber]) -> Bool {
+        var delay: TimeInterval = 0.002
+        for attempt in 1...maxWriteAttempts {
+            let written: Bool = autoreleasepool {
+                flow.writePackets(packets, withProtocols: protocols)
+            }
+            if written { return true }
+            if attempt == maxWriteAttempts { break }
+
+            cond.lock()
+            let isClosed = closed
+            cond.unlock()
+            if isClosed { break }
+            Thread.sleep(forTimeInterval: delay)
+            delay *= 2
+        }
+        return false
     }
 }

@@ -71,18 +71,18 @@ jobs:
           mkdir -p build/Payload
           cp -R "build/sym/Release-iphoneos/VlessApp.app" build/Payload/
           cd build
-          zip -qry vertex_v2.4.2.ipa Payload
+          zip -qry vertex_v2.5.ipa Payload
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vertex-2.4.2-ipa
-          path: build/vertex_v2.4.2.ipa
+          name: vertex-2.5-ipa
+          path: build/vertex_v2.5.ipa
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          name: Vertex 2.4.2
+          name: Vertex 2.5
           generate_release_notes: true
-          files: build/vertex_v2.4.2.ipa
+          files: build/vertex_v2.5.ipa
