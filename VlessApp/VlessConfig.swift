@@ -26,6 +26,7 @@ struct VlessProfile: Codable {
     var alpn: String? = nil              // tls ALPN ("h2,http/1.1")
     var spx: String? = nil               // reality spiderX
     var headerType: String? = nil        // tcp headerType ("http")
+    var source: String? = nil            // URL подписки, из которой пришёл профиль
 
     var canonicalNetwork: String {
         return VlessProfile.normalizeNetwork(network)

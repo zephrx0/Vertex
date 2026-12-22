@@ -132,11 +132,53 @@ final class ServerStore {
         return added
     }
 
+    var subscriptions: [String] {
+        get { defaults?.stringArray(forKey: "subscriptions") ?? [] }
+        set { defaults?.set(newValue, forKey: "subscriptions") }
+    }
+
+    /// Заменяет серверы подписки свежим списком, сохраняя выбор; возвращает их число.
+    @discardableResult
+    func replaceSubscription(_ url: String, with profiles: [VlessProfile]) -> Int {
+        let old = servers
+        let previous = selected
+        var keys = Set<String>()
+        var fresh: [VlessProfile] = []
+        for var profile in profiles where keys.insert(profile.dedupKey).inserted {
+            profile.source = url
+            fresh.append(profile)
+        }
+        // Серверы, добавленные до появления source, узнаём по dedupKey.
+        let isReplaced: (VlessProfile) -> Bool = {
+            $0.source == url || ($0.source == nil && keys.contains($0.dedupKey))
+        }
+        let position = old.firstIndex(where: isReplaced) ?? old.count
+        var list = old.filter { !isReplaced($0) }
+        let kept = Set(list.map { $0.dedupKey })
+        fresh = Array(fresh.filter { !kept.contains($0.dedupKey) }
+            .prefix(max(0, ServerStore.maxServers - list.count)))
+        list.insert(contentsOf: fresh, at: min(position, list.count))
+        servers = list
+
+        if let previous = previous,
+           let index = list.firstIndex(where: { $0.dedupKey == previous.dedupKey })
+                ?? list.firstIndex(where: { $0.source == previous.source && $0.name == previous.name }) {
+            selectedIndex = index
+        } else {
+            selectedIndex = list.firstIndex(where: { !$0.isDummyInfoEntry }) ?? -1
+        }
+        if !subscriptions.contains(url) { subscriptions.append(url) }
+        return fresh.count
+    }
+
     func remove(at index: Int) {
         var list = servers
         guard list.indices.contains(index) else { return }
-        list.remove(at: index)
+        let removed = list.remove(at: index)
         servers = list
+        if let url = removed.source, !list.contains(where: { $0.source == url }) {
+            subscriptions = subscriptions.filter { $0 != url }
+        }
 
         var sel = selectedIndex
         if index == sel {

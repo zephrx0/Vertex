@@ -8,6 +8,7 @@ class SubscriptionViewController: UIViewController {
     private let initialURL: String?
     private let fetchOnAppear: Bool
     private var didAutoFetch = false
+    private var loadedURL: String?
     private var activeLoader: SubscriptionBoundedLoader?
 
     private let urlField = UITextField()
@@ -112,6 +113,71 @@ class SubscriptionViewController: UIViewController {
         return false
     }
 
+    private static func makeRequest(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 25
+        request.setValue("Happ/6.6.0/ios", forHTTPHeaderField: "User-Agent")
+        request.setValue("text/plain, application/yaml, text/yaml, application/json, */*",
+                         forHTTPHeaderField: "Accept")
+        if ServerStore.shared.sendsHWID {
+            request.setValue(ServerStore.shared.hwid, forHTTPHeaderField: "X-HWID")
+            request.setValue("iOS", forHTTPHeaderField: "X-Device-OS")
+            request.setValue(DeviceInfo.operatingSystemVersion, forHTTPHeaderField: "X-Ver-OS")
+            request.setValue(DeviceInfo.modelName, forHTTPHeaderField: "X-Device-Model")
+        }
+        return request
+    }
+
+    /// Обновляет все сохранённые подписки; completion приходит на главном потоке.
+    static func refreshAll(completion: @escaping (String) -> Void) {
+        refresh(ServerStore.shared.subscriptions, report: [], completion: completion)
+    }
+
+    private static func refresh(_ urls: [String], report: [String],
+                                completion: @escaping (String) -> Void) {
+        guard let link = urls.first, let url = URL(string: link) else {
+            completion(report.joined(separator: "\n\n"))
+            return
+        }
+        let loader = SubscriptionBoundedLoader(maxBytes: maxSubscriptionBytes)
+        // Замыкание удерживает loader до ответа.
+        loader.start(request: makeRequest(url)) { data, response, error in
+            DispatchQueue.main.async {
+                _ = loader
+                let line = apply(link, data: data, response: response, error: error)
+                refresh(Array(urls.dropFirst()), report: report + ["\(url.host ?? link): \(line)"],
+                        completion: completion)
+            }
+        }
+    }
+
+    /// При любой ошибке старый список остаётся.
+    private static func apply(_ link: String, data: Data?, response: HTTPURLResponse?,
+                              error: Error?) -> String {
+        if let error = error { return error.localizedDescription }
+        if let code = response?.statusCode, !(200..<300).contains(code) { return "ошибка HTTP \(code)" }
+        guard let data = data, let body = String(data: data, encoding: .utf8) else {
+            return "не удалось прочитать ответ"
+        }
+        let profiles = VlessProfile.parseSubscription(body.replacingOccurrences(of: "\u{feff}", with: ""))
+        guard !profiles.isEmpty else { return "серверы не найдены" }
+        if profiles.allSatisfy({ VlessProfile.cleanHost($0.address) == "0.0.0.0" }) {
+            return profiles.map { $0.name }.joined(separator: ", ")
+        }
+        // Новые небезопасные профили без подтверждения не добавляем.
+        let known = Set(ServerStore.shared.servers.map { $0.dedupKey })
+        let accepted = profiles.filter {
+            $0.riskLabel == nil || $0.isDummyInfoEntry || known.contains($0.dedupKey)
+        }
+        guard !accepted.isEmpty else { return "только небезопасные профили, список не изменён" }
+        let count = ServerStore.shared.replaceSubscription(link, with: accepted)
+        var result = "серверов: \(count)"
+        if accepted.count < profiles.count {
+            result += ", пропущено небезопасных: \(profiles.count - accepted.count)"
+        }
+        return result
+    }
+
     @objc private func fetchSubscription() {
         let raw = (urlField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty,
@@ -132,19 +198,9 @@ class SubscriptionViewController: UIViewController {
 
         activeLoader?.cancel()
         spinner.startAnimating()
+        loadedURL = raw
 
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 25
-        request.setValue("Happ/6.6.0/ios", forHTTPHeaderField: "User-Agent")
-        request.setValue("text/plain, application/yaml, text/yaml, application/json, */*",
-                         forHTTPHeaderField: "Accept")
-        if ServerStore.shared.sendsHWID {
-            request.setValue(ServerStore.shared.hwid, forHTTPHeaderField: "X-HWID")
-            request.setValue("iOS", forHTTPHeaderField: "X-Device-OS")
-            request.setValue(DeviceInfo.operatingSystemVersion, forHTTPHeaderField: "X-Ver-OS")
-            request.setValue(DeviceInfo.modelName, forHTTPHeaderField: "X-Device-Model")
-        }
-
+        let request = SubscriptionViewController.makeRequest(url)
         let loader = SubscriptionBoundedLoader(maxBytes: SubscriptionViewController.maxSubscriptionBytes)
         activeLoader = loader
         loader.start(request: request) { [weak self] data, httpResponse, error in
@@ -208,11 +264,13 @@ class SubscriptionViewController: UIViewController {
     }
 
     private func save(_ profiles: [VlessProfile]) {
-        let added = ServerStore.shared.add(contentsOf: profiles)
+        guard !profiles.isEmpty, let link = loadedURL else {
+            alert("Нет серверов для добавления")
+            return
+        }
+        let count = ServerStore.shared.replaceSubscription(link, with: profiles)
         NotificationCenter.default.post(name: Notification.Name("serversChanged"), object: nil)
-        var result = "Добавлено серверов: \(added)"
-        if added < profiles.count { result += " (пропущено: \(profiles.count - added))" }
-        alert(result)
+        alert("Серверов из подписки: \(count)")
     }
 
     private func alert(_ message: String) {
@@ -271,6 +329,23 @@ private final class SubscriptionBoundedLoader: NSObject, URLSessionDataDelegate 
             return
         }
         completionHandler(.allow)
+    }
+
+    /// При редиректе на другой хост (или с https на http) не передаём данные устройства.
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        var next = request
+        let original = task.originalRequest?.url
+        let otherHost = next.url?.host?.lowercased() != original?.host?.lowercased()
+        let downgrade = original?.scheme?.lowercased() == "https" && next.url?.scheme?.lowercased() != "https"
+        if otherHost || downgrade {
+            for header in ["X-HWID", "X-Device-OS", "X-Ver-OS", "X-Device-Model"] {
+                next.setValue(nil, forHTTPHeaderField: header)
+            }
+        }
+        completionHandler(next)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {

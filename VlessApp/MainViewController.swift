@@ -65,6 +65,7 @@ class MainViewController: UIViewController {
     private let vpnSwitch = UISwitch()
     private var footerText: String?
     private var busy = false
+    private var refreshingSubscriptions = false
 
     private var servers: [VlessProfile] = []
     private var refreshTimer: Timer?
@@ -494,6 +495,18 @@ class MainViewController: UIViewController {
         present(activity, animated: true, completion: nil)
     }
 
+    @objc private func refreshSubscriptions() {
+        guard !refreshingSubscriptions else { return }
+        refreshingSubscriptions = true
+        tableView.reloadData()
+        SubscriptionViewController.refreshAll { [weak self] report in
+            guard let strongSelf = self else { return }
+            strongSelf.refreshingSubscriptions = false
+            NotificationCenter.default.post(name: Notification.Name("serversChanged"), object: nil)
+            strongSelf.showAlert(title: "Подписки", message: report)
+        }
+    }
+
     private func showAlert(title: String, message: String?) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
@@ -512,6 +525,27 @@ extension MainViewController: UITableViewDataSource, UITableViewDelegate {
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         if section == 1 { return "Соединение" }
         return section == 2 && !servers.isEmpty ? "Серверы" : nil
+    }
+
+    // Кнопка «Обновить» справа в заголовке «Серверы».
+    func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
+        guard let header = view as? UITableViewHeaderFooterView else { return }
+        let tag = 7001
+        header.contentView.viewWithTag(tag)?.removeFromSuperview()
+        guard section == 2, !servers.isEmpty, !ServerStore.shared.subscriptions.isEmpty else { return }
+
+        let button = UIButton(type: .system)
+        button.tag = tag
+        button.setTitle(refreshingSubscriptions ? "Обновление…" : "Обновить", for: .normal)
+        button.titleLabel?.font = UIFont.systemFont(ofSize: 13)
+        button.isEnabled = !refreshingSubscriptions
+        button.addTarget(self, action: #selector(refreshSubscriptions), for: .touchUpInside)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        header.contentView.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.trailingAnchor.constraint(equalTo: header.contentView.layoutMarginsGuide.trailingAnchor),
+            button.lastBaselineAnchor.constraint(equalTo: header.contentView.bottomAnchor, constant: -8)
+        ])
     }
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {

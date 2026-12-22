@@ -239,6 +239,22 @@ class AddServerViewController: UIViewController, UITextFieldDelegate {
         if let reason = profile.unsupportedReason {
             showAlert(reason); return
         }
+        guard let risk = profile.riskLabel else {
+            store(profile)
+            return
+        }
+        let question = UIAlertController(
+            title: "Небезопасный профиль",
+            message: "Соединение \(risk). Трафик и UUID могут перехватить.",
+            preferredStyle: .alert)
+        question.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+        question.addAction(UIAlertAction(title: "Всё равно сохранить", style: .destructive) { [weak self] _ in
+            self?.store(profile)
+        })
+        present(question, animated: true, completion: nil)
+    }
+
+    private func store(_ profile: VlessProfile) {
         ServerStore.shared.add(profile)
         NotificationCenter.default.post(name: Notification.Name("serversChanged"), object: nil)
         dismiss(animated: true, completion: nil)
