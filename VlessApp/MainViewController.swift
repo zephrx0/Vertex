@@ -97,15 +97,10 @@ class MainViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(applicationDidBecomeActive),
             name: UIApplication.didBecomeActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(autoRefreshSubscriptions),
-            name: UIApplication.willEnterForegroundNotification, object: nil)
         pinger.onChange = { [weak self] in self?.updatePing() }
 
         VPNManager.shared.prepare { _ in }
         reloadServers()
-        // Запуск приложения; возврат из фона приходит через willEnterForeground.
-        autoRefreshSubscriptions()
     }
 
     deinit {
@@ -227,7 +222,7 @@ class MainViewController: UIViewController {
             if reason != "Отключено" { footer = reason }
         }
         vpnSwitch.setOn(state != .off || busy || pendingStartAt != nil, animated: true)
-        vpnSwitch.isEnabled = !busy && ServerStore.shared.selected != nil
+        vpnSwitch.isEnabled = !busy && (state != .off || ServerStore.shared.selected != nil)
         if footer != footerText {
             footerText = footer
             tableView.reloadData()
@@ -458,11 +453,6 @@ class MainViewController: UIViewController {
 
     @objc private func refreshSubscriptions() {
         updateSubscriptions(showReport: true)
-    }
-
-    /// Тихое обновление при открытии приложения: при ошибке остаётся старый список.
-    @objc private func autoRefreshSubscriptions() {
-        updateSubscriptions(showReport: false)
     }
 
     private func updateSubscriptions(showReport: Bool) {

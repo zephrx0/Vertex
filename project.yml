@@ -41,6 +41,8 @@ targets:
         target: VlessPacketTunnel
       - path: VlessApp/ServerStore.swift
         target: VlessPacketTunnel
+      - path: VlessApp/SecureStore.swift
+        target: VlessPacketTunnel
     settings:
       base:
         INFOPLIST_FILE: VlessPacketTunnel/Info.plist

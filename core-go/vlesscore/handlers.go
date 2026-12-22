@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net"
-	"time"
 
 	xnet "github.com/xtls/xray-core/common/net"
 	xraycore "github.com/xtls/xray-core/core"
@@ -38,16 +37,17 @@ func relayTCP(local, remote net.Conn) {
 			_ = local.Close()
 			_ = remote.Close()
 		}
-		// Чистый EOF: remote не закрываем, чтобы дочитать ответ.
+		// При EOF оставляем чтение ответа активным: cnc.Connection не поддерживает
+		// независимый CloseWrite для Xray uplink.
 	}()
 
 	_, _ = io.Copy(local, remote)
 	if c, ok := local.(interface{ CloseWrite() error }); ok {
 		_ = c.CloseWrite()
-		select {
-		case <-upDone:
-		case <-time.After(5 * time.Second):
-		}
+	}
+	select {
+	case <-upDone:
+	default:
 	}
 	_ = local.Close()
 	_ = remote.Close()

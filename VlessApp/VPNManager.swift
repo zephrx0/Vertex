@@ -85,7 +85,9 @@ final class VPNManager {
                 guard let strongSelf = self else { return }
                 let selected = ServerStore.shared.selected
                 var providerCfg: [String: Any] = ["version": NSNumber(value: 2)]
-                if let json = selected?.toJSONString() {
+                var providerProfile = selected
+                providerProfile?.source = nil
+                if let json = providerProfile?.toJSONString() {
                     providerCfg["selectedProfileJSON"] = json
                 }
 
@@ -147,7 +149,9 @@ final class VPNManager {
             do {
                 ServerStore.shared.setTunnelPhase("request-sent")
                 var startOptions: [String: NSObject]? = nil
-                if let json = ServerStore.shared.selected?.toJSONString() {
+                var providerProfile = ServerStore.shared.selected
+                providerProfile?.source = nil
+                if let json = providerProfile?.toJSONString() {
                     startOptions = ["selectedProfileJSON": json as NSString]
                 }
                 try session.startVPNTunnel(options: startOptions)

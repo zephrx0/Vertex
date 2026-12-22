@@ -9,6 +9,7 @@ class QRScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsD
     private let session = AVCaptureSession()
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var isConfigured = false
+    private var didCapture = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -112,8 +113,11 @@ class QRScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsD
                         from connection: AVCaptureConnection) {
         guard let object = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
               object.type == .qr,
-              let value = object.stringValue else { return }
-        session.stopRunning()
+              let value = object.stringValue, !didCapture else { return }
+        didCapture = true
+        DispatchQueue.global(qos: .userInitiated).async { [session] in
+            if session.isRunning { session.stopRunning() }
+        }
         let resultHandler = onResult
         navigationController?.popViewController(animated: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {

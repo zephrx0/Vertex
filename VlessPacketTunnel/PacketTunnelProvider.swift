@@ -7,6 +7,19 @@ let tunBytesOutKey = "tun.bytes.out"
 
 class PacketTunnelProvider: NEPacketTunnelProvider {
 
+    private final class StartCompletion {
+        private let lock = NSLock()
+        private var callback: ((Error?) -> Void)?
+        init(_ callback: @escaping (Error?) -> Void) { self.callback = callback }
+        func call(_ error: Error?) {
+            lock.lock()
+            let current = callback
+            callback = nil
+            lock.unlock()
+            current?(error)
+        }
+    }
+
     private var xrayStarted = false
     private var tunStarted = false
     private var isStopping = false
@@ -23,14 +36,14 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     /// Запуск и остановка ядра идут строго по очереди через эту очередь.
     private let lifecycleQueue = DispatchQueue(label: "vless.tunnel.lifecycle")
     /// Читаются и меняются только на lifecycleQueue.
-    private var pendingStart: ((Error?) -> Void)?
+    private var pendingStart: StartCompletion?
     private var startGeneration = 0
 
     /// Вызывает completionHandler старта не больше одного раза. Только на lifecycleQueue.
     private func finishStart(_ error: Error?) {
         guard let completion = pendingStart else { return }
         pendingStart = nil
-        completion(error)
+        completion.call(error)
     }
 
     // MARK: - Старт туннеля
@@ -42,12 +55,16 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         } else {
             VlesscoreSetMemoryBudget(14)
         }
+        let startCompletion = StartCompletion(completionHandler)
+        let cancelled = NSError(domain: "Vless", code: 4,
+                                userInfo: [NSLocalizedDescriptionKey: "Запуск VPN отменён"])
         let generation: Int = lifecycleQueue.sync {
+            finishStart(cancelled)
             isStopping = false
             xrayStarted = false
             tunStarted = false
             packetSink = nil
-            pendingStart = completionHandler
+            pendingStart = startCompletion
             startGeneration += 1
             return startGeneration
         }
@@ -94,11 +111,14 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         settings.mtu = NSNumber(value: 1500)
 
         setTunnelNetworkSettings(settings) { [weak self] error in
-            guard let strongSelf = self else { return }
+            guard let strongSelf = self else { startCompletion.call(cancelled); return }
             strongSelf.lifecycleQueue.async {
                 // Пока применялись настройки, туннель могли остановить.
                 guard !strongSelf.isStopping,
-                      generation == strongSelf.startGeneration else { return }
+                      generation == strongSelf.startGeneration else {
+                    startCompletion.call(cancelled)
+                    return
+                }
 
                 if let error = error {
                     strongSelf.recordTunnelIssue(error.localizedDescription, phase: "settings-failed")
@@ -127,7 +147,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                     }, flow: strongSelf.packetFlow)
                     strongSelf.packetSink = sink
                     var startError: NSError?
-                    VlesscoreTunStart(sink, 1500, 30, &startError)
+                    VlesscoreTunStart(sink, 30, &startError)
                     if let startError = startError { throw startError }
                     strongSelf.tunStarted = true
                 } catch {
@@ -153,22 +173,29 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func startPump() {
+        lifecycleQueue.async { [weak self] in self?.readNextPacketBatch() }
+    }
+
+    private func readNextPacketBatch() {
         guard !isStopping else { return }
         packetFlow.readPackets { [weak self] packets, _ in
-            guard let strongSelf = self, !strongSelf.isStopping else { return }
-            if strongSelf.tunStarted && !packets.isEmpty {
-                autoreleasepool {
-                    var total = 0
-                    for packet in packets where !packet.isEmpty {
-                        total += packet.count
-                        VlesscoreTunInput(packet)
-                    }
-                    if total > 0 {
-                        strongSelf.addOutgoingBytes(Int64(total))
+            guard let strongSelf = self else { return }
+            strongSelf.lifecycleQueue.async {
+                guard !strongSelf.isStopping else { return }
+                if strongSelf.tunStarted && !packets.isEmpty {
+                    autoreleasepool {
+                        var total = 0
+                        for packet in packets where !packet.isEmpty {
+                            total += packet.count
+                            VlesscoreTunInput(packet)
+                        }
+                        if total > 0 {
+                            strongSelf.addOutgoingBytes(Int64(total))
+                        }
                     }
                 }
+                strongSelf.readNextPacketBatch()
             }
-            strongSelf.startPump()
         }
     }
 
@@ -306,10 +333,12 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         }
 
-        var info = "stopped"
-        if tunStarted { info = "running" }
-        else if xrayStarted { info = "xray only" }
-        completionHandler?("state=\(info)".data(using: .utf8))
+        lifecycleQueue.async {
+            var info = "stopped"
+            if self.tunStarted { info = "running" }
+            else if self.xrayStarted { info = "xray only" }
+            completionHandler?("state=\(info)".data(using: .utf8))
+        }
     }
 
     // MARK: - JSON-конфиг Xray под VLESS-профиль
@@ -469,8 +498,8 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
     private let batchSize = 64
     private let maxQueuedPackets = 512
     private let maxQueuedBytes = 768 * 1024
-    private let backpressureWaitSec: TimeInterval = 0.015
-    private let maxWriteAttempts = 6
+    private let backpressureWaitSec: TimeInterval = 0.03
+    private let maxWriteAttempts = 4
 
     init(onBytes: @escaping (Int64) -> Void, flow: NEPacketTunnelFlow) {
         self.onBytesHandler = onBytes
@@ -499,7 +528,19 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
             throw NSError(domain: "VlessSink", code: 10,
                           userInfo: [NSLocalizedDescriptionKey: "IP packet exceeds maximum queue budget"])
         }
-        let proto = NSNumber(value: (packet[0] >> 4) == 6 ? AF_INET6 : AF_INET)
+        let version = packet[0] >> 4
+        let protoValue: Int32
+        if version == 4 {
+            guard packet.count >= 20, (packet[0] & 0x0F) >= 5,
+                  packet.count >= Int(packet[0] & 0x0F) * 4 else { return }
+            protoValue = AF_INET
+        } else if version == 6 {
+            guard packet.count >= 40 else { return }
+            protoValue = AF_INET6
+        } else {
+            return
+        }
+        let proto = NSNumber(value: protoValue)
 
         var shouldSchedule = false
         let deadline = Date(timeIntervalSinceNow: backpressureWaitSec)
@@ -574,7 +615,7 @@ final class FlowPacketSink: NSObject, VlesscorePacketSinkProtocol {
         }
     }
 
-    /// Повторяет запись с паузами 2, 4, 8, 16, 32 мс.
+    /// Повторяет запись с паузами 2, 4 и 8 мс.
     private func writeWithRetry(_ packets: [Data], _ protocols: [NSNumber]) -> Bool {
         var delay: TimeInterval = 0.002
         for attempt in 1...maxWriteAttempts {

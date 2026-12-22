@@ -113,7 +113,7 @@ func (w *sinkWriter) Close() error { return nil }
 
 // TunStart соединяет lwIP напрямую с Xray (core.Dial), без локального SOCKS-порта.
 // XrayStart должен быть вызван раньше.
-func TunStart(sink PacketSink, mtu int, udpTimeoutSec int) error {
+func TunStart(sink PacketSink, udpTimeoutSec int) error {
 	if sink == nil {
 		return errors.New("nil PacketSink")
 	}

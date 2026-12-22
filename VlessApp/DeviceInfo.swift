@@ -23,7 +23,7 @@ enum DeviceInfo {
             "iPhone11,8": "iPhone XR", "iPhone11,2": "iPhone XS",
             "iPhone11,4": "iPhone XS Max", "iPhone11,6": "iPhone XS Max"
         ]
-        return names[identifier] ?? UIDevice.current.localizedModel
+        return names[identifier] ?? identifier
     }
 
     static var operatingSystemVersion: String {

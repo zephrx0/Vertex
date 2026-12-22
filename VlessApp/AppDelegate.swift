@@ -25,7 +25,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         var payload = raw
         if raw.lowercased().hasPrefix("vlesslite://") {
             payload = String(raw.dropFirst("vlesslite://".count))
-            payload = payload.removingPercentEncoding ?? payload
+            // Декодируем только закодированную схему. Декодирование всей вложенной
+            // VLESS URI раскрывало бы %26/%23 внутри path в разделители query/fragment.
+            if payload.lowercased().hasPrefix("vless%3a%2f%2f") {
+                payload = payload.removingPercentEncoding ?? payload
+            }
         }
         guard payload.lowercased().hasPrefix("vless://") else { return false }
         NotificationCenter.default.post(name: Notification.Name("importLink"),

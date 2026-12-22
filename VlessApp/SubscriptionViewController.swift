@@ -3,7 +3,7 @@ import UIKit
 /// Загрузка списка серверов по ссылке-подписке с потоковым ограничением размера ответа.
 class SubscriptionViewController: UIViewController {
 
-    private static let maxSubscriptionBytes = 8 * 1024 * 1024 // 8 MiB
+    private static let maxSubscriptionBytes = 1024 * 1024 // 1 MiB
 
     private let initialURL: String?
     private let fetchOnAppear: Bool
@@ -89,7 +89,7 @@ class SubscriptionViewController: UIViewController {
         ])
     }
 
-    private static func isLocalNetworkHost(_ rawHost: String) -> Bool {
+    fileprivate static func isLocalNetworkHost(_ rawHost: String) -> Bool {
         let host = VlessProfile.cleanHost(rawHost).lowercased()
         if host == "localhost" || host == "::1" || host.hasSuffix(".local") {
             return true
@@ -119,7 +119,7 @@ class SubscriptionViewController: UIViewController {
         request.setValue("Happ/6.6.0/ios", forHTTPHeaderField: "User-Agent")
         request.setValue("text/plain, application/yaml, text/yaml, application/json, */*",
                          forHTTPHeaderField: "Accept")
-        if ServerStore.shared.sendsHWID {
+        if ServerStore.shared.sendsHWID && url.scheme?.lowercased() == "https" {
             request.setValue(ServerStore.shared.hwid, forHTTPHeaderField: "X-HWID")
             request.setValue("iOS", forHTTPHeaderField: "X-Device-OS")
             request.setValue(DeviceInfo.operatingSystemVersion, forHTTPHeaderField: "X-Ver-OS")
@@ -136,7 +136,7 @@ class SubscriptionViewController: UIViewController {
         var report = [String](repeating: "", count: links.count)
         let group = DispatchGroup()
         for (index, link) in links.enumerated() {
-            guard let url = URL(string: link) else { continue }
+            guard let url = URL(string: link), isAllowedSubscriptionURL(url) else { continue }
             var request = makeRequest(url)
             request.timeoutInterval = 10
             let loader = SubscriptionBoundedLoader(maxBytes: maxSubscriptionBytes)
@@ -159,6 +159,11 @@ class SubscriptionViewController: UIViewController {
         group.notify(queue: .main) {
             completion(report.filter { !$0.isEmpty }.joined(separator: "\n\n"))
         }
+    }
+
+    fileprivate static func isAllowedSubscriptionURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host, !host.isEmpty else { return false }
+        return scheme == "https" || (scheme == "http" && isLocalNetworkHost(host))
     }
 
     /// При любой ошибке старый список остаётся.
@@ -349,8 +354,22 @@ private final class SubscriptionBoundedLoader: NSObject, URLSessionDataDelegate 
                     completionHandler: @escaping (URLRequest?) -> Void) {
         var next = request
         let original = task.originalRequest?.url
-        let otherHost = next.url?.host?.lowercased() != original?.host?.lowercased()
-        let downgrade = original?.scheme?.lowercased() == "https" && next.url?.scheme?.lowercased() != "https"
+        guard let from = original, let target = next.url,
+              let fromScheme = from.scheme?.lowercased(),
+              let targetScheme = target.scheme?.lowercased(),
+              let targetHost = target.host,
+              targetScheme == "https" || (targetScheme == "http" && SubscriptionViewController.isLocalNetworkHost(targetHost)) else {
+            completionHandler(nil)
+            return
+        }
+        let fromLocal = from.host.map(SubscriptionViewController.isLocalNetworkHost) ?? false
+        let targetLocal = SubscriptionViewController.isLocalNetworkHost(targetHost)
+        let downgrade = fromScheme == "https" && targetScheme != "https"
+        if downgrade || (targetLocal && !fromLocal) {
+            completionHandler(nil)
+            return
+        }
+        let otherHost = target.host?.lowercased() != from.host?.lowercased()
         if otherHost || downgrade {
             for header in ["X-HWID", "X-Device-OS", "X-Ver-OS", "X-Device-Model"] {
                 next.setValue(nil, forHTTPHeaderField: header)

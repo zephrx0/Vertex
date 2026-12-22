@@ -10,53 +10,52 @@ final class ServerStore {
     static let groupName = "group.vless.shared"
 
     private let defaults: UserDefaults?
+    private struct SecretState: Codable {
+        var servers: [VlessProfile]
+        var subscriptions: [String]
+        var hwid: String
+        var hwidEnabled: Bool
+    }
+    private var secretState: SecretState
 
     private init() {
         defaults = UserDefaults(suiteName: ServerStore.groupName)
-        repairServersIfNeeded()
-    }
-
-    /// Элемент списка, который не роняет декодирование всего массива.
-    private struct LossyProfile: Decodable {
-        let value: VlessProfile?
-
-        init(from decoder: Decoder) throws {
-            value = try? VlessProfile(from: decoder)
+        var storedSecurely = false
+        if let data = SecureStore.shared.read(),
+           let state = try? JSONDecoder().decode(SecretState.self, from: data) {
+            secretState = state
+            storedSecurely = true
+        } else {
+            let data = defaults?.data(forKey: "servers")
+            secretState = SecretState(
+                servers: data.flatMap { try? JSONDecoder().decode([VlessProfile].self, from: $0) } ?? [],
+                subscriptions: defaults?.stringArray(forKey: "subscriptions") ?? [],
+                hwid: defaults?.string(forKey: "device.hwid") ?? UUID().uuidString.uppercased(),
+                hwidEnabled: defaults?.object(forKey: "device.sendHWID") as? Bool ?? true)
+            storedSecurely = persistSecrets()
+        }
+        if storedSecurely {
+            defaults?.removeObject(forKey: "servers")
+            defaults?.removeObject(forKey: "servers.backup")
+            defaults?.removeObject(forKey: "subscriptions")
+            defaults?.removeObject(forKey: "device.hwid")
+            defaults?.removeObject(forKey: "device.sendHWID")
         }
     }
 
-    /// Если список читается не полностью, сохраняет исходные данные в
-    /// "servers.backup" и оставляет все читаемые профили.
-    private func repairServersIfNeeded() {
-        guard let data = defaults?.data(forKey: "servers"),
-              (try? JSONDecoder().decode([VlessProfile].self, from: data)) == nil else { return }
-        defaults?.set(data, forKey: "servers.backup")
-
-        let entries = (try? JSONDecoder().decode([LossyProfile].self, from: data)) ?? []
-        // Индекс выбранного сервера сдвигается на число пропущенных перед ним.
-        let old = selectedIndex
-        var index = -1
-        if entries.indices.contains(old), entries[old].value != nil {
-            index = entries[..<old].filter { $0.value != nil }.count
-        }
-        servers = entries.compactMap { $0.value }
-        selectedIndex = index
+    @discardableResult
+    private func persistSecrets() -> Bool {
+        guard let data = try? JSONEncoder().encode(secretState) else { return false }
+        return SecureStore.shared.write(data)
     }
 
     private(set) var servers: [VlessProfile] {
         get {
-            guard let data = defaults?.data(forKey: "servers"),
-                  let list = try? JSONDecoder().decode([VlessProfile].self, from: data) else {
-                return []
-            }
-            return list
+            secretState.servers
         }
         set {
-            if let data = try? JSONEncoder().encode(newValue) {
-                defaults?.set(data, forKey: "servers")
-            } else {
-                defaults?.removeObject(forKey: "servers")
-            }
+            secretState.servers = newValue
+            _ = persistSecrets()
         }
     }
 
@@ -77,12 +76,7 @@ final class ServerStore {
 
     /// Stable identifier sent to subscription providers when the user enables HWID.
     var hwid: String {
-        if let stored = defaults?.string(forKey: "device.hwid"), !stored.isEmpty {
-            return stored
-        }
-        let generated = UUID().uuidString.uppercased()
-        defaults?.set(generated, forKey: "device.hwid")
-        return generated
+        secretState.hwid
     }
 
     var lastTunnelIssue: String? {
@@ -100,7 +94,6 @@ final class ServerStore {
 
     func setTunnelPhase(_ phase: String) {
         defaults?.set(phase, forKey: "tun.last.phase")
-        defaults?.synchronize()
     }
 
     func recordTunnelIssue(_ message: String, phase: String = "failed") {
@@ -113,8 +106,8 @@ final class ServerStore {
     }
 
     var sendsHWID: Bool {
-        get { defaults?.object(forKey: "device.sendHWID") as? Bool ?? true }
-        set { defaults?.set(newValue, forKey: "device.sendHWID") }
+        get { secretState.hwidEnabled }
+        set { secretState.hwidEnabled = newValue; _ = persistSecrets() }
     }
 
     func select(at index: Int) {
@@ -126,11 +119,14 @@ final class ServerStore {
     @discardableResult
     func add(_ profile: VlessProfile) -> Bool {
         var list = servers
+        guard list.count < ServerStore.maxServers else { return false }
         let key = profile.dedupKey
         if list.contains(where: { $0.dedupKey == key }) { return false }
         list.append(profile)
         servers = list
-        if selectedIndex < 0 { selectedIndex = list.count - 1 }
+        if selectedIndex < 0 && !profile.isDummyInfoEntry && profile.unsupportedReason == nil {
+            selectedIndex = list.count - 1
+        }
         return true
     }
 
@@ -150,13 +146,16 @@ final class ServerStore {
         }
         guard added > 0 else { return 0 }
         servers = list
-        if selectedIndex < 0 { selectedIndex = 0 }
+        if selectedIndex < 0,
+           let index = list.firstIndex(where: { !$0.isDummyInfoEntry && $0.unsupportedReason == nil }) {
+            selectedIndex = index
+        }
         return added
     }
 
     var subscriptions: [String] {
-        get { defaults?.stringArray(forKey: "subscriptions") ?? [] }
-        set { defaults?.set(newValue, forKey: "subscriptions") }
+        get { secretState.subscriptions }
+        set { secretState.subscriptions = newValue; _ = persistSecrets() }
     }
 
     /// Заменяет серверы подписки свежим списком, сохраняя выбор; возвращает их число.
@@ -170,10 +169,7 @@ final class ServerStore {
             profile.source = url
             fresh.append(profile)
         }
-        // Серверы, добавленные до появления source, узнаём по dedupKey.
-        let isReplaced: (VlessProfile) -> Bool = {
-            $0.source == url || ($0.source == nil && keys.contains($0.dedupKey))
-        }
+        let isReplaced: (VlessProfile) -> Bool = { $0.source == url }
         let position = old.firstIndex(where: isReplaced) ?? old.count
         var list = old.filter { !isReplaced($0) }
         let kept = Set(list.map { $0.dedupKey })
@@ -187,7 +183,7 @@ final class ServerStore {
                 ?? list.firstIndex(where: { $0.source == previous.source && $0.name == previous.name }) {
             selectedIndex = index
         } else {
-            selectedIndex = list.firstIndex(where: { !$0.isDummyInfoEntry }) ?? -1
+            selectedIndex = list.firstIndex(where: { !$0.isDummyInfoEntry && $0.unsupportedReason == nil }) ?? -1
         }
         if !subscriptions.contains(url) { subscriptions.append(url) }
         return fresh.count

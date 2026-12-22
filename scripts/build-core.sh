@@ -17,10 +17,9 @@ OUT_DIR="$ROOT_DIR/XrayFramework"
 
 echo "== 1/3 Подготавливаем модуль ядра =="
 cd "$ROOT_DIR/core-go"
-if [ ! -f go.sum ]; then
-  GO111MODULE=on go mod tidy   # подтянет xray-core 1.8.3 и go-tun2socks 1.16.11 (+ indirect)
-fi
-GO111MODULE=on go test ./vlesscore || { GO111MODULE=on go mod tidy && GO111MODULE=on go test ./vlesscore; }
+GO111MODULE=on go mod download
+GO111MODULE=on go mod verify
+GO111MODULE=on go test ./vlesscore
 
 echo "== 2/3 Устанавливаем gomobile =="
 export GOBIN="$(go env GOPATH)/bin"

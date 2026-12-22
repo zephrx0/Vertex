@@ -14,7 +14,7 @@ import (
 const (
 	maxDNSPacketSize = 4096
 	maxUDPStreams    = 96
-	udpReadBuffer    = 8192
+	udpReadBuffer    = 65535
 )
 
 type udpStream struct {
@@ -26,6 +26,9 @@ type udpSession struct {
 	timer   *time.Timer
 	streams map[string]*udpStream
 	queries int // DNS-запросы в работе
+	closing bool
+	writers int
+	cond    *sync.Cond
 }
 
 // udpHandler: UDP/53 идёт по TCP через VLESS, остальной UDP — потоками Xray.
@@ -54,6 +57,7 @@ func (h *udpHandler) sessionLocked(conn core.UDPConn) *udpSession {
 	s := h.sessions[conn]
 	if s == nil {
 		s = &udpSession{streams: make(map[string]*udpStream)}
+		s.cond = sync.NewCond(&h.mu)
 		s.timer = time.AfterFunc(h.timeout, func() { h.drop(conn) })
 		h.sessions[conn] = s
 	} else {
@@ -64,12 +68,35 @@ func (h *udpHandler) sessionLocked(conn core.UDPConn) *udpSession {
 
 func (h *udpHandler) releaseLocked(s *udpSession) {
 	s.timer.Stop()
+	s.closing = true
+	for s.writers > 0 {
+		s.cond.Wait()
+	}
 	for _, st := range s.streams {
 		close(st.queue)
 		_ = st.conn.Close()
 		h.streams--
 	}
 	s.streams = nil
+}
+
+// writeFrom pins the lwIP UDP socket until the C-backed write has returned.
+func (h *udpHandler) writeFrom(conn core.UDPConn, s *udpSession, packet []byte, addr *net.UDPAddr) error {
+	h.mu.Lock()
+	if s.closing || h.sessions[conn] != s {
+		h.mu.Unlock()
+		return io.ErrClosedPipe
+	}
+	s.writers++
+	h.mu.Unlock()
+	_, err := conn.WriteFrom(packet, addr)
+	h.mu.Lock()
+	s.writers--
+	if s.writers == 0 {
+		s.cond.Broadcast()
+	}
+	h.mu.Unlock()
+	return err
 }
 
 // removeStream убирает сломанный поток, чтобы следующая датаграмма открыла новый.
@@ -199,7 +226,7 @@ func (h *udpHandler) readReplies(conn core.UDPConn, owner *udpSession, key strin
 		if s == nil {
 			return
 		}
-		if _, err := conn.WriteFrom(buf[:n], from); err != nil {
+		if err := h.writeFrom(conn, s, buf[:n], from); err != nil {
 			return
 		}
 	}
@@ -238,6 +265,6 @@ func (h *udpHandler) resolve(conn core.UDPConn, s *udpSession, query []byte, dst
 	}
 	reply := make([]byte, int(n))
 	if _, err = io.ReadFull(c, reply); err == nil {
-		_, _ = conn.WriteFrom(reply, dst)
+		_ = h.writeFrom(conn, s, reply, dst)
 	}
 }

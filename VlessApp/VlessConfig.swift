@@ -703,7 +703,7 @@ extension VlessProfile {
 
     private static func profile(fromJSON object: [String: Any]) -> VlessProfile? {
         var values: [String: String] = [:]
-        flattenJSON(object, prefix: "", into: &values)
+        flattenJSON(object, prefix: "", depth: 0, into: &values)
         if let type = object["type"] as? String { values["type"] = type }
         if let protocolName = object["protocol"] as? String { values["protocol"] = protocolName }
         if values["name"] == nil, let tag = object["tag"] as? String { values["name"] = tag }
@@ -812,11 +812,14 @@ extension VlessProfile {
 
     private static func flattenJSON(_ object: [String: Any],
                                     prefix: String,
+                                    depth: Int,
                                     into values: inout [String: String]) {
+        guard depth < 16, values.count < 4096 else { return }
         for (key, item) in object {
+            guard values.count < 4096 else { return }
             let path = prefix.isEmpty ? key : "\(prefix).\(key)"
             if let nested = item as? [String: Any] {
-                flattenJSON(nested, prefix: path, into: &values)
+                flattenJSON(nested, prefix: path, depth: depth + 1, into: &values)
             } else if let array = item as? [Any] {
                 let scalars = array.compactMap { jsonScalar($0) }
                 if !scalars.isEmpty {

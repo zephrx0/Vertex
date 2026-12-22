@@ -8,6 +8,8 @@
 	<string>VLESSLITE1</string>
 	<key>com.apple.security.application-groups</key>
 	<array><string>group.vless.shared</string></array>
+	<key>keychain-access-groups</key>
+	<array><string>VLESSLITE1.com.zephrx0.vlesslite</string></array>
 	<key>com.apple.developer.networking.networkextension</key>
 	<array><string>packet-tunnel-provider</string></array>
 </dict>
