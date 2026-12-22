@@ -3,7 +3,9 @@ import UIKit
 /// Загрузка списка серверов по ссылке-подписке с потоковым ограничением размера ответа.
 class SubscriptionViewController: UIViewController {
 
-    private static let maxSubscriptionBytes = 1024 * 1024 // 1 MiB
+    // У некоторых провайдеров длинные подписки; ответ всё равно читается
+    // потоково и жёстко ограничен, а YAML/JSON дополнительно имеют свои лимиты.
+    private static let maxSubscriptionBytes = 8 * 1024 * 1024 // 8 MiB
 
     private let initialURL: String?
     private let fetchOnAppear: Bool
