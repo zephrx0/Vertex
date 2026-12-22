@@ -85,12 +85,6 @@ final class ServerStore {
         return generated
     }
 
-    func setHWID(_ value: String) {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        defaults?.set(trimmed, forKey: "device.hwid")
-    }
-
     var lastTunnelIssue: String? {
         defaults?.string(forKey: "tun.last.issue")
     }

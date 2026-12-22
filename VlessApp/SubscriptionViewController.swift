@@ -128,34 +128,36 @@ class SubscriptionViewController: UIViewController {
         return request
     }
 
-    /// Обновляет все сохранённые подписки; onApplied вызывается после каждой,
-    /// completion после всех. Оба приходят на главном потоке.
+    /// Обновляет все сохранённые подписки параллельно, с короткими таймаутами.
+    /// onApplied вызывается после каждой, completion после всех; оба на главном потоке.
     static func refreshAll(onApplied: @escaping () -> Void,
                            completion: @escaping (String) -> Void) {
-        refresh(ServerStore.shared.subscriptions, report: [], onApplied: onApplied, completion: completion)
-    }
-
-    private static func refresh(_ urls: [String], report: [String],
-                                onApplied: @escaping () -> Void,
-                                completion: @escaping (String) -> Void) {
-        guard let link = urls.first, let url = URL(string: link) else {
-            completion(report.joined(separator: "\n\n"))
-            return
-        }
-        let loader = SubscriptionBoundedLoader(maxBytes: maxSubscriptionBytes)
-        // Замыкание удерживает loader до ответа.
-        loader.start(request: makeRequest(url)) { data, response, error in
-            DispatchQueue.main.async {
-                _ = loader
-                // Подписку могли удалить, пока шёл запрос: не возвращаем её.
-                var line = "удалена"
-                if ServerStore.shared.subscriptions.contains(link) {
-                    line = apply(link, data: data, response: response, error: error)
-                    onApplied()
+        let links = ServerStore.shared.subscriptions
+        var report = [String](repeating: "", count: links.count)
+        let group = DispatchGroup()
+        for (index, link) in links.enumerated() {
+            guard let url = URL(string: link) else { continue }
+            var request = makeRequest(url)
+            request.timeoutInterval = 10
+            let loader = SubscriptionBoundedLoader(maxBytes: maxSubscriptionBytes)
+            group.enter()
+            // Замыкание удерживает loader до ответа.
+            loader.start(request: request, resourceTimeout: 15) { data, response, error in
+                DispatchQueue.main.async {
+                    _ = loader
+                    // Подписку могли удалить, пока шёл запрос: не возвращаем её.
+                    var line = "удалена"
+                    if ServerStore.shared.subscriptions.contains(link) {
+                        line = apply(link, data: data, response: response, error: error)
+                        onApplied()
+                    }
+                    report[index] = "\(url.host ?? link): \(line)"
+                    group.leave()
                 }
-                refresh(Array(urls.dropFirst()), report: report + ["\(url.host ?? link): \(line)"],
-                        onApplied: onApplied, completion: completion)
             }
+        }
+        group.notify(queue: .main) {
+            completion(report.filter { !$0.isEmpty }.joined(separator: "\n\n"))
         }
     }
 
@@ -303,11 +305,12 @@ private final class SubscriptionBoundedLoader: NSObject, URLSessionDataDelegate 
         super.init()
     }
 
-    func start(request: URLRequest, completion: @escaping (Data?, HTTPURLResponse?, Error?) -> Void) {
+    func start(request: URLRequest, resourceTimeout: TimeInterval = 40,
+               completion: @escaping (Data?, HTTPURLResponse?, Error?) -> Void) {
         self.completion = completion
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = request.timeoutInterval
-        cfg.timeoutIntervalForResource = 40
+        cfg.timeoutIntervalForResource = resourceTimeout
         let s = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
         self.session = s
         let t = s.dataTask(with: request)

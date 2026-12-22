@@ -3,17 +3,15 @@ import UIKit
 /// Shows the persistent device ID used by subscription providers.
 final class DeviceSettingsViewController: UIViewController {
 
-    private let hwidField = UITextField()
+    private let hwidLabel = UILabel()
     private let sendSwitch = UISwitch()
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Устройство"
         view.backgroundColor = colorBg
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Сохранить", style: .done,
-                                                            target: self, action: #selector(saveHWID))
         setupUI()
-        hwidField.text = ServerStore.shared.hwid
+        hwidLabel.text = ServerStore.shared.hwid
         sendSwitch.isOn = ServerStore.shared.sendsHWID
     }
 
@@ -35,15 +33,17 @@ final class DeviceSettingsViewController: UIViewController {
         deviceLabel.font = UIFont.systemFont(ofSize: 13)
         deviceLabel.numberOfLines = 0
 
-        hwidField.font = UIFont(name: "Menlo", size: 12) ?? UIFont.systemFont(ofSize: 12)
-        hwidField.autocapitalizationType = .allCharacters
-        hwidField.autocorrectionType = .no
-        hwidField.spellCheckingType = .no
-        hwidField.clearButtonMode = .whileEditing
-        hwidField.adjustsFontSizeToFitWidth = true
-        hwidField.minimumFontSize = 10
-        styleInputField(hwidField)
-        hwidField.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        // Только для чтения: метка не вызывает клавиатуру.
+        hwidLabel.font = UIFont(name: "Menlo", size: 12) ?? UIFont.systemFont(ofSize: 12)
+        hwidLabel.textColor = colorText
+        hwidLabel.textAlignment = .center
+        hwidLabel.adjustsFontSizeToFitWidth = true
+        hwidLabel.minimumScaleFactor = 0.8
+        hwidLabel.lineBreakMode = .byTruncatingMiddle
+        hwidLabel.backgroundColor = colorFieldBg
+        hwidLabel.layer.cornerRadius = 8
+        hwidLabel.clipsToBounds = true
+        hwidLabel.heightAnchor.constraint(equalToConstant: 40).isActive = true
 
         let copyButton = UIButton(type: .system)
         copyButton.setTitle("Скопировать HWID", for: .normal)
@@ -72,7 +72,7 @@ final class DeviceSettingsViewController: UIViewController {
 
         container.addArrangedSubview(titleLabel)
         container.addArrangedSubview(deviceLabel)
-        container.addArrangedSubview(hwidField)
+        container.addArrangedSubview(hwidLabel)
         container.addArrangedSubview(copyButton)
         container.addArrangedSubview(toggleRow)
         container.addArrangedSubview(hint)
@@ -82,27 +82,47 @@ final class DeviceSettingsViewController: UIViewController {
             container.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             container.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
         ])
+        setupFooter()
+    }
+
+    /// Версия, номер сборки и ссылка на репозиторий внизу экрана.
+    private func setupFooter() {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+
+        let versionLabel = UILabel()
+        versionLabel.text = "Vertex \(version) (сборка \(build))"
+        versionLabel.textColor = colorSubtext
+        versionLabel.font = UIFont.systemFont(ofSize: 12)
+
+        let githubButton = UIButton(type: .system)
+        githubButton.setTitle("GitHub приложения", for: .normal)
+        githubButton.setTitleColor(colorAccent, for: .normal)
+        githubButton.titleLabel?.font = UIFont.systemFont(ofSize: 14)
+        githubButton.addTarget(self, action: #selector(openGitHub), for: .touchUpInside)
+
+        let footer = UIStackView(arrangedSubviews: [versionLabel, githubButton])
+        footer.axis = .vertical
+        footer.alignment = .center
+        footer.spacing = 4
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(footer)
+
+        NSLayoutConstraint.activate([
+            footer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            footer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12)
+        ])
+    }
+
+    @objc private func openGitHub() {
+        guard let url = URL(string: "https://github.com/zephrx0/Vertex") else { return }
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
     }
 
     @objc private func copyHWID() {
-        UIPasteboard.general.string = (hwidField.text ?? ServerStore.shared.hwid)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        UIPasteboard.general.string = ServerStore.shared.hwid
         let alert = UIAlertController(title: nil, message: "HWID скопирован", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
-        present(alert, animated: true, completion: nil)
-    }
-
-    @objc private func saveHWID() {
-        let value = (hwidField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else {
-            let alert = UIAlertController(title: nil, message: "HWID не может быть пустым", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "OK", style: .default))
-            present(alert, animated: true, completion: nil)
-            return
-        }
-        ServerStore.shared.setHWID(value)
-        hwidField.text = ServerStore.shared.hwid
-        let alert = UIAlertController(title: nil, message: "HWID сохранён", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true, completion: nil)
     }

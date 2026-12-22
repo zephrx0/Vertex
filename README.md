@@ -1,6 +1,6 @@
 # Vertex
 
-[![Version](https://img.shields.io/badge/version-2.5-blue)](https://github.com/zephrx0/Vertex)
+[![Version](https://img.shields.io/badge/version-2.5.1-blue)](https://github.com/zephrx0/Vertex)
 [![iOS](https://img.shields.io/badge/iOS-12%2B-lightgrey)](https://github.com/zephrx0/Vertex)
 [![Platform](https://img.shields.io/badge/platform-iPhone%20arm64-black)](https://github.com/zephrx0/Vertex)
 
@@ -24,7 +24,7 @@ VPN работает через системное расширение Packet T
 
 ## Установка
 
-Скачайте [vertex_v2.5.ipa из последнего релиза](https://github.com/zephrx0/Vertex/releases/latest/download/vertex_v2.5.ipa)
+Скачайте [vertex_v2.5.1.ipa из последнего релиза](https://github.com/zephrx0/Vertex/releases/latest/download/vertex_v2.5.1.ipa)
 и установите его на совместимое устройство.
 
 В приложении добавьте VLESS-профиль или подписку, выберите сервер и нажмите
