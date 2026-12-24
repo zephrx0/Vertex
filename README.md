@@ -4,9 +4,9 @@
 [![iOS](https://img.shields.io/badge/iOS-12%2B-lightgrey)](https://github.com/zephrx0/Vertex)
 [![Platform](https://img.shields.io/badge/platform-iPhone%20arm64-black)](https://github.com/zephrx0/Vertex)
 
-Компактный VLESS-клиент для iPhone на iOS 12 и новее. Интерфейс на UIKit,
+VLESS клиент для iPhone на iOS 12 и новее. Интерфейс на UIKit,
 VPN работает через системное расширение Packet Tunnel. Протестировано на iPhone 5s
-с iOS 12.5.x.
+с iOS 12.5.8
 
 <p align="center">
   <img src="docs/images/vertex-main-screen.jpg" width="320" alt="Подключённый VPN Vertex в настройках iPhone">
@@ -53,6 +53,3 @@ DNS-запросы через UDP/53 идут по TCP через VLESS.
 brew install xcodegen ldid
 ./scripts/build-core.sh
 ```
-
-Сборка в CI подтверждает компиляцию и упаковку. Работу VPN нужно отдельно
-проверять на iPhone с реальным профилем и сервером.
